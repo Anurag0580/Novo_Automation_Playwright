@@ -1,7 +1,6 @@
 import { test, expect } from "./fixtures/home-popup.fixture.js";
 import {
   BASE_URL,
-  BACKEND_URL,
   NEW_BACKEND_URL,
   CURRENCY,
   TEST_CARD_NUMBER,

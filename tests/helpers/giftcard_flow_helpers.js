@@ -1,5 +1,6 @@
-import { test, expect } from '@playwright/test';
-import { BASE_URL, BACKEND_URL, NEW_BACKEND_URL, CURRENCY, newBackendGet } from "./envConfig.js";
+import { expect } from '@playwright/test';
+import { BASE_URL, NEW_BACKEND_URL, CURRENCY, newBackendGet } from "./envConfig.js";
+import { completePayment } from "./booking-helpers.js";
 
 // ==================== CONSTANTS ====================
 const TEST_CARD_NUMBER = '2000001537711200';
@@ -17,7 +18,7 @@ const NEW_GC_TOPUP_PATH   = 'gift-cards/topup';
 // ==================== HELPER FUNCTIONS ====================
 
 /**
- * Login and capture authentication token
+ * Login and capture authentication token and user details via New Backend (/api/users/details).
  */
 async function loginAndCaptureToken(page) {
   const EMAIL = process.env.LOGIN_EMAIL;
@@ -40,10 +41,21 @@ async function loginAndCaptureToken(page) {
 
   page.on('request', tokenListener);
 
+  const loginResponsePromise = page
+    .waitForResponse(
+      response =>
+        (response.url().includes('/api/auth/login') || response.url().includes('/login')) &&
+        response.status() === 200,
+      { timeout: 30000 }
+    )
+    .catch(() => null);
+
   const userDetailsPromise = page
     .waitForResponse(
       response =>
-        response.url().includes(`${BACKEND_URL}/api/user/user-details`) &&
+        (response.url().includes('/api/users/details') ||
+          response.url().includes(`${NEW_BACKEND_URL}/users/details`) ||
+          response.url().includes('/api/user/user-details')) &&
         response.status() === 200,
       { timeout: 30000 }
     )
@@ -53,13 +65,65 @@ async function loginAndCaptureToken(page) {
   await page.getByRole('textbox', { name: 'Enter your password' }).fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign In' }).click();
 
+  const loginResponse = await loginResponsePromise;
+  if (loginResponse && !authToken) {
+    try {
+      const loginData = await loginResponse.json();
+      const rawToken = loginData.data?.token || loginData.token;
+      if (rawToken) {
+        authToken = rawToken.startsWith('Bearer ') ? rawToken : `Bearer ${rawToken}`;
+      }
+    } catch {}
+  }
+
   const userDetailsResponse = await userDetailsPromise;
   if (userDetailsResponse) {
     const requestHeaders = userDetailsResponse.request().headers();
     if (!authToken && requestHeaders['authorization']?.startsWith('Bearer')) {
       authToken = requestHeaders['authorization'];
     }
-    userDetails = await parseUserDetailsResponse(userDetailsResponse);
+    const apiResponse = await userDetailsResponse.json().catch(() => null);
+    if (apiResponse) {
+      userDetails = formatUserDetails(apiResponse);
+    }
+  }
+
+  if (!authToken) {
+    const cookies = await page.context().cookies();
+    const tokenCookie = cookies.find(
+      (c) => c.name === 'user_token' || c.name === 'auth_token' || c.name === 'authorization_token'
+    );
+    if (tokenCookie?.value) {
+      authToken = tokenCookie.value.startsWith('Bearer ')
+        ? tokenCookie.value
+        : `Bearer ${tokenCookie.value}`;
+    }
+  }
+
+  if (!authToken) {
+    authToken = await page.evaluate(() => {
+      const token = [
+        localStorage.getItem('authorization_token'),
+        sessionStorage.getItem('authorization_token'),
+        localStorage.getItem('auth_token'),
+        sessionStorage.getItem('auth_token'),
+        localStorage.getItem('access_token'),
+        sessionStorage.getItem('access_token'),
+      ].find(Boolean);
+      return token ? (token.startsWith('Bearer ') ? token : `Bearer ${token}`) : null;
+    });
+  }
+
+  if (!userDetails && authToken) {
+    const detailsRes = await newBackendGet('/users/details', {
+      headers: { Authorization: authToken },
+    }).catch(() => null);
+    if (detailsRes && detailsRes.status === 200) {
+      const apiResponse = await detailsRes.json().catch(() => null);
+      if (apiResponse) {
+        userDetails = formatUserDetails(apiResponse);
+      }
+    }
   }
 
   if (authToken) {
@@ -79,51 +143,44 @@ async function loginAndCaptureToken(page) {
   return { authToken, userDetails };
 }
 
-
 /**
- * Complete payment by filling card details
- */
-async function completePayment(page) {
-  const creditCardOption = page.locator('div', { hasText: /^Credit Card$/ }).first();
-  await expect(creditCardOption).toBeVisible({ timeout: 10000 });
-  await page.getByRole('button', { name: 'Use a Different Card' }).click();
-  
-  await page.frameLocator('iframe[name="cardNumber-input"]').locator('input').fill('4111111111111111');
-  await page.frameLocator('iframe[name="expiryDate-input"]').locator('input').fill('12/28');
-  await page.frameLocator('iframe[name="verificationCode-input"]').locator('input').fill('123');
-  
-  await page.getByRole('checkbox', { name: 'I agree to the Terms and' }).check();
-}
-
-/**
- * Get user details from API response
+ * Get user details from New Backend /api/users/details API response
  */
 async function getUserDetailsFromAPI(page) {
   const response = await page.waitForResponse(
-    res => res.url().includes(`${BACKEND_URL}/api/user/user-details`)&& res.status() === 200,
+    res =>
+      (res.url().includes('/api/users/details') ||
+        res.url().includes(`${NEW_BACKEND_URL}/users/details`) ||
+        res.url().includes('/api/user/user-details')) &&
+      res.status() === 200,
     { timeout: 30000 }
   );
 
   return parseUserDetailsResponse(response);
 }
 
-async function parseUserDetailsResponse(response) {
-  const apiResponse = await response.json();
-  if (!apiResponse.success || !apiResponse.data) {
+function formatUserDetails(apiResponse) {
+  if (!apiResponse?.success || !apiResponse?.data) {
     throw new Error('User details API response is invalid');
   }
 
   const userData = apiResponse.data;
-  const phoneWithoutCode = userData.user_contact.replace(/^\+\d{1,3}/, '');
+  const rawContact = userData.user_contact || '';
+  const phoneWithoutCode = rawContact.replace(/^\+\d{1,3}/, '');
 
   return {
     email: userData.user_email,
     fullName: `${userData.user_first_name} ${userData.user_last_name}`,
     userName: userData.user_name,
-    phoneNumber: userData.user_contact,
-    phoneWithoutCode: phoneWithoutCode,
-    userId: userData.user_id
+    phoneNumber: rawContact,
+    phoneWithoutCode,
+    userId: userData.user_id,
   };
+}
+
+async function parseUserDetailsResponse(response) {
+  const apiResponse = await response.json();
+  return formatUserDetails(apiResponse);
 }
 
 /**
@@ -131,8 +188,19 @@ async function parseUserDetailsResponse(response) {
  */
 async function navigateToGiftCardFlow(page) {
   await page.goto(`${BASE_URL}/home`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('navigation').getByRole('button').filter({ hasText: /^$/ }).nth(2).click();
-  await page.getByRole('link', { name: 'Gift Cards' }).click();
+  const menuBtn = page.getByRole('navigation').getByRole('button').filter({ hasText: /^$/ }).nth(2);
+  const giftCardsLink = page.getByRole('link', { name: 'Gift Cards' });
+  await menuBtn.waitFor({ state: 'visible', timeout: 10000 });
+  await menuBtn.click();
+  const opened = await giftCardsLink
+    .waitFor({ state: 'visible', timeout: 3000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!opened) {
+    await menuBtn.click();
+    await giftCardsLink.waitFor({ state: 'visible', timeout: 5000 });
+  }
+  await giftCardsLink.click();
   await expect(page).toHaveURL(`${BASE_URL}/giftCardFlow`);
   await page.waitForLoadState('domcontentloaded');
 }
@@ -362,7 +430,6 @@ function formatPurchaseDate(isoDate) {
 // ==================== EXPORTS ====================
 export {
   BASE_URL,
-  BACKEND_URL,
   NEW_BACKEND_URL,
   CURRENCY,
   TEST_CARD_NUMBER,
