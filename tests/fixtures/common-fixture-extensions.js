@@ -113,7 +113,19 @@ export const commonFixtureExtensions = {
       } else if (actual === 'timedOut') {
         console.log(`⏰ ${tcId} TIMED OUT`);
       } else if (actual === 'skipped') {
+        const skipReasons = (testInfo.annotations || [])
+          .filter((a) => a.type === 'skip' && a.description)
+          .map((a) => a.description);
+        const skipReason =
+          skipReasons.length > 0 ? skipReasons.join(' | ') : 'No skip reason provided';
         console.log(`⏭️ ${tcId} SKIPPED`);
+        console.log(`📌 Skip Reason      : ${skipReason}`);
+        await testInfo
+          .attach('Skip Reason', {
+            body: skipReason,
+            contentType: 'text/plain',
+          })
+          .catch(() => {});
       } else {
         console.log(`⚠️ ${tcId} STATUS: ${actual}`);
       }
