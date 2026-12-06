@@ -4,6 +4,8 @@ import {
   BACKEND_URL,
   COUNTRY_ID,
   CURRENCY,
+  newBackendGet,
+  newBackendPost,
 } from "./envConfig.js";
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1070,25 +1072,51 @@ export async function completePayment(page) {
       .first();
     await expect(creditCardOption).toBeVisible({ timeout: 10000 });
 
-    await page.getByRole("button", { name: "Use a Different Card" }).click();
+    // 1. Detect whether payment page has saved cards using actual UI state
+    const savedCardHeading = page.getByRole("heading", { name: "Saved Cards" });
+    const diffCardBtn = page.getByRole("button", { name: "Use a Different Card" });
+
+    // Check if saved-card flow is currently displayed in the UI
+    const isSavedCardUI = await savedCardHeading
+      .waitFor({ state: "visible", timeout: 4000 })
+      .then(() => true)
+      .catch(() => false);
 
     const cardNumberFrame = page
-  .frameLocator('iframe[name="cardNumber-input"]')
-  .first();
-await cardNumberFrame.locator("input").fill("4111111111111111");
+      .frameLocator('iframe[name="cardNumber-input"]')
+      .first();
+    const cardInput = cardNumberFrame.locator("input");
 
-const expiryDateFrame = page
-  .frameLocator('iframe[name="expiryDate-input"]')
-  .first();
-await expiryDateFrame.locator("input").fill("12/28");
+    if (isSavedCardUI) {
+      console.log("ℹ️ Saved card UI detected. Clicking 'Use a Different Card' to select new-card flow...");
+      await diffCardBtn.click();
+      await page.waitForTimeout(1000);
+    } else {
+      console.log("ℹ️ Direct new-card flow active (no saved cards displayed).");
+    }
 
-const cvvFrame = page
-  .frameLocator('iframe[name="verificationCode-input"]')
-  .first();
-await cvvFrame.locator("input").fill("123");
-    await page
-      .getByRole("checkbox", { name: "I agree to the Terms and" })
-      .check();
+    // After selecting new-card flow (or direct new-card flow), wait explicitly for iframe inputs
+    console.log("ℹ️ Waiting for Dibsy card inputs to become visible and editable...");
+    await cardInput.waitFor({ state: "visible", timeout: 10000 });
+    await cardInput.fill("4111111111111111");
+
+    const expiryDateFrame = page
+      .frameLocator('iframe[name="expiryDate-input"]')
+      .first();
+    await expiryDateFrame.locator("input").waitFor({ state: "visible", timeout: 10000 });
+    await expiryDateFrame.locator("input").fill("12/28");
+
+    const cvvFrame = page
+      .frameLocator('iframe[name="verificationCode-input"]')
+      .first();
+    await cvvFrame.locator("input").waitFor({ state: "visible", timeout: 10000 });
+    await cvvFrame.locator("input").fill("123");
+
+    // 2. Mandatory Terms acceptance: verify visibility, check, and assert checked
+    const termsCheckbox = page.getByRole("checkbox", { name: /I agree to the Terms and/i });
+    await expect(termsCheckbox).toBeVisible({ timeout: 10000 });
+    await termsCheckbox.check();
+    await expect(termsCheckbox).toBeChecked();
     // await page.getByRole("button", { name: "Pay" }).click();     // Disabled to prevent actual payment during tests
 
     // Wait a bit for payment processing
@@ -1226,19 +1254,17 @@ export async function completePaymentWithGiftCard(
   await giftCardTab.click();
 
   // 2️⃣ Fetch gift cards from API
-  const giftCardResponse = await request.get(
-    `${BACKEND_URL}/api/gifts-wallets/gift-card/send-received?country_id=${COUNTRY_ID}&channel=web`,
-    {
-      headers: {
-        Authorization: String(authToken),
-        Accept: "application/json, text/plain, */*",
-      },
-    }
-  );
+  const bearerToken = authToken.startsWith("Bearer ") ? authToken : `Bearer ${authToken}`;
+  const giftCardResponse = await newBackendGet("/gift-cards/send-received", {
+    headers: {
+      Authorization: bearerToken,
+      Accept: "application/json, text/plain, */*",
+    },
+  });
 
-  if (!giftCardResponse.ok()) {
+  if (giftCardResponse.status !== 200) {
     throw new Error(
-      `Gift card API failed with status ${giftCardResponse.status()}`
+      `Gift card API failed with status ${giftCardResponse.status}`
     );
   }
 
@@ -1246,7 +1272,9 @@ export async function completePaymentWithGiftCard(
 
   const receivedGiftCards = giftCardJson.data?.received || [];
 
-  expect(receivedGiftCards.length).toBeGreaterThan(0);
+  if (receivedGiftCards.length === 0) {
+    throw new Error("No received gift cards found in customer account");
+  }
 
   // 3️⃣ Pick gift card with sufficient balance
   const selectedCard = receivedGiftCards.find(
@@ -1274,7 +1302,7 @@ export async function completePaymentWithGiftCard(
   // 5️⃣ Click Redeem + wait for APPLY API
   const applyGiftCardResponsePromise = page.waitForResponse(
     (response) =>
-      response.url().includes("/api/gifts-wallets/gift-card/apply") &&
+      (response.url().includes("/gift-card/apply") || response.url().includes("/gift-cards/apply")) &&
       response.request().method() === "POST" &&
       response.status() === 200
   );
@@ -1349,19 +1377,17 @@ export async function applyAndRemoveGiftCardPayment(
   await giftCardTab.click();
 
   // ------------------ Fetch gift cards (API) ------------------
-  const giftCardResponse = await request.get(
-    `${BACKEND_URL}/api/gifts-wallets/gift-card/send-received?country_id=${COUNTRY_ID}&channel=web`,
-    {
-      headers: {
-        Authorization: String(authToken),
-        Accept: "application/json, text/plain, */*",
-      },
-    }
-  );
+  const bearerToken = authToken.startsWith("Bearer ") ? authToken : `Bearer ${authToken}`;
+  const giftCardResponse = await newBackendGet("/gift-cards/send-received", {
+    headers: {
+      Authorization: bearerToken,
+      Accept: "application/json, text/plain, */*",
+    },
+  });
 
-  if (!giftCardResponse.ok()) {
+  if (giftCardResponse.status !== 200) {
     throw new Error(
-      `Gift card API failed with status ${giftCardResponse.status()}`
+      `Gift card API failed with status ${giftCardResponse.status}`
     );
   }
 
@@ -1369,7 +1395,9 @@ export async function applyAndRemoveGiftCardPayment(
 
   const receivedGiftCards = giftCardJson.data?.received || [];
 
-  expect(receivedGiftCards.length).toBeGreaterThan(0);
+  if (receivedGiftCards.length === 0) {
+    throw new Error("No received gift cards found in customer account");
+  }
 
   // ------------------ Pick card with sufficient balance ------------------
   const selectedCard = receivedGiftCards.find(
@@ -1396,7 +1424,7 @@ export async function applyAndRemoveGiftCardPayment(
   // ------------------ APPLY gift card ------------------
   const applyGiftCardResponsePromise = page.waitForResponse(
     (response) =>
-      response.url().includes("/api/gifts-wallets/gift-card/apply") &&
+      (response.url().includes("/gift-card/apply") || response.url().includes("/gift-cards/apply")) &&
       response.request().method() === "POST" &&
       response.status() === 200
   );
@@ -1432,7 +1460,7 @@ export async function applyAndRemoveGiftCardPayment(
   // ------------------ REMOVE gift card (UPDATED LOCATOR) ------------------
   const removeGiftCardResponsePromise = page.waitForResponse(
     (response) =>
-      response.url().includes("/api/gifts-wallets/gift-card/remove") &&
+      (response.url().includes("/gift-card/remove") || response.url().includes("/gift-cards/remove")) &&
       response.request().method() === "POST" &&
       response.status() === 200
   );
@@ -1495,25 +1523,25 @@ export async function applyPartialGiftCardAndProceedToCreditPayment(
   await giftCardTab.click();
 
   // ------------------ Fetch gift cards ------------------
-  const giftCardResponse = await request.get(
-    `${BACKEND_URL}/api/gifts-wallets/gift-card/send-received?country_id=${COUNTRY_ID}&channel=web`,
-    {
-      headers: {
-        Authorization: String(authToken),
-        Accept: "application/json, text/plain, */*",
-      },
-    }
-  );
+  const bearerToken = authToken.startsWith("Bearer ") ? authToken : `Bearer ${authToken}`;
+  const giftCardResponse = await newBackendGet("/gift-cards/send-received", {
+    headers: {
+      Authorization: bearerToken,
+      Accept: "application/json, text/plain, */*",
+    },
+  });
 
-  if (!giftCardResponse.ok()) {
-    throw new Error("Gift card API failed");
+  if (giftCardResponse.status !== 200) {
+    throw new Error(`Gift card API failed with status ${giftCardResponse.status}`);
   }
 
   const giftCardJson = await giftCardResponse.json();
 
   const receivedGiftCards = giftCardJson.data?.received || [];
 
-  expect(receivedGiftCards.length).toBeGreaterThan(0);
+  if (receivedGiftCards.length === 0) {
+    throw new Error("No received gift cards found in customer account");
+  }
 
   // ------------------ Eligible cards: balance < total ------------------
   const eligibleCards = receivedGiftCards
@@ -1568,7 +1596,7 @@ export async function applyPartialGiftCardAndProceedToCreditPayment(
   // ------------------ Apply gift card ------------------
   const applyResponsePromise = page.waitForResponse(
     (res) =>
-      res.url().includes("/api/gifts-wallets/gift-card/apply") &&
+      (res.url().includes("/gift-card/apply") || res.url().includes("/gift-cards/apply")) &&
       res.request().method() === "POST" &&
       res.status() === 200
   );
@@ -1626,22 +1654,23 @@ export async function applyNovoWalletOnly(
   }
 
   // ------------------ 1️⃣ CHECK WALLET BALANCE (API) ------------------
-  const checkBalanceResponse = await request.get(
-    `${BACKEND_URL}/api/gifts-wallets/wallet/check-balance?country_id=${COUNTRY_ID}&channel=web`,
-    {
-      headers: {
-        Authorization: authToken,
-        Accept: "application/json, text/plain, */*",
-      },
-    }
-  );
+  const bearerToken = authToken.startsWith("Bearer ") ? authToken : `Bearer ${authToken}`;
+  const checkBalanceResponse = await newBackendGet("/wallet/balance", {
+    headers: {
+      Authorization: bearerToken,
+      Accept: "application/json, text/plain, */*",
+    },
+  });
 
-  expect(checkBalanceResponse.ok()).toBe(true);
+  expect(checkBalanceResponse.status).toBe(200);
 
   const checkBalanceJson = await checkBalanceResponse.json();
   expect(checkBalanceJson.success).toBe(true);
 
-  const walletBalanceFromApiQAR = checkBalanceJson.data.balance_amount / 100;
+  const walletBalanceFromApiQAR =
+    checkBalanceJson.data?.wallet_balance !== undefined
+      ? checkBalanceJson.data.wallet_balance
+      : (checkBalanceJson.data?.balance_in_cents || checkBalanceJson.data?.balance_amount || 0) / 100;
 
   console.log(`💼 Wallet Balance (API): QAR ${walletBalanceFromApiQAR}`);
 
@@ -1683,7 +1712,7 @@ export async function applyNovoWalletOnly(
   // ------------------ 5️⃣ APPLY WALLET ------------------
   const applyWalletResponsePromise = page.waitForResponse(
     (res) =>
-      res.url().includes("/api/gifts-wallets/wallet/apply") &&
+      (res.url().includes("/wallet/apply") || res.url().includes("/api/gifts-wallets/wallet/apply")) &&
       res.request().method() === "POST" &&
       res.status() === 200
   );
