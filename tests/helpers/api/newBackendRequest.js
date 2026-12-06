@@ -192,6 +192,7 @@ export async function newBackendRequest(endpoint, options = {}) {
 
   // If Playwright APIRequestContext is provided, use it
   if (requestContext && typeof requestContext.fetch === "function") {
+    trackAndLogVerificationApi(method, url.toString(), "newBackendRequest");
     const playwrightOptions = {
       method,
       headers: preparedHeaders,
@@ -201,7 +202,14 @@ export async function newBackendRequest(endpoint, options = {}) {
       // Playwright fetch handles objects, buffers, strings natively
       playwrightOptions.data = data;
     }
-    return requestContext.fetch(url.toString(), playwrightOptions);
+    try {
+      const playwrightRes = await requestContext.fetch(url.toString(), playwrightOptions);
+      return playwrightRes;
+    } catch (err) {
+      throw new Error(
+        `❌ New Backend request failed to ${sanitizeUrl(url)}: ${sanitizeUrl(err.message)}`
+      );
+    }
   }
 
   // Otherwise, use native fetch
@@ -218,10 +226,11 @@ export async function newBackendRequest(endpoint, options = {}) {
   trackAndLogVerificationApi(method, url.toString(), "newBackendRequest");
 
   try {
-    return await fetch(url.toString(), fetchOptions);
+    const res = await fetch(url.toString(), fetchOptions);
+    return res;
   } catch (err) {
     throw new Error(
-      `❌ New Backend request failed to ${sanitizeUrl(url)}: ${err.message}`
+      `❌ New Backend request failed to ${sanitizeUrl(url)}: ${sanitizeUrl(err.message)}`
     );
   }
 }
