@@ -1,69 +1,137 @@
-import {expect} from '@playwright/test';
-import { BASE_URL, BACKEND_URL } from "./envConfig.js";
+import { expect } from '@playwright/test';
+import {
+  BASE_URL,
+  NEW_BACKEND_COUNTRY_ID,
+  newBackendGet,
+  newBackendPost,
+} from './envConfig.js';
+import { closePosterIfVisible } from './home_helpers.js';
 
-async function dismissHomePopupIfPresent(page) {
-  const poster = page.getByRole('img', { name: 'Promotional Poster' }).first();
-  const closeBtn = page.getByRole('button', { name: 'Close popup' });
+/**
+ * Validate the New Backend GET /nationalities endpoint directly.
+ */
+export async function verifyNewBackendNationalities() {
+  const res = await newBackendGet('/nationalities', {
+    params: {
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: 'web',
+    },
+  });
 
-  try {
-    await Promise.race([
-      poster.waitFor({ state: 'visible', timeout: 5000 }),
-      closeBtn.waitFor({ state: 'visible', timeout: 5000 })
-    ]);
+  expect(res.status).toBe(200);
+  const json = await res.json();
+  expect(json.success).toBe(true);
+  expect(json.statusCode).toBe(200);
+  expect(Array.isArray(json.data)).toBe(true);
+  expect(json.data.length).toBeGreaterThan(0);
 
-    const outsidePoints = [
-      { x: 20, y: 20 },
-      { x: 20, y: 120 }
-    ];
+  const sample = json.data[0];
+  expect(typeof sample.value).toBe('string');
+  expect(typeof sample.label).toBe('string');
 
-    const box = await poster.boundingBox().catch(() => null);
-    if (box) {
-      outsidePoints.unshift({
-        x: Math.max(10, Math.floor(box.x / 2)),
-        y: Math.max(10, Math.floor(box.y / 2))
-      });
-    }
-
-    for (const point of outsidePoints) {
-      await page.mouse.click(point.x, point.y);
-      const stillVisible = await poster.isVisible().catch(() => false);
-      if (!stillVisible) {
-        return true;
-      }
-      await page.waitForTimeout(200);
-    }
-
-    if (await closeBtn.isVisible().catch(() => false)) {
-      await closeBtn.click();
-      await closeBtn.waitFor({ state: 'hidden', timeout: 5000 });
-      return true;
-    }
-  } catch {
-    return false;
-  }
-
-  return false;
+  return json.data;
 }
 
 /**
- * Navigate to Sign Up page from Home
+ * Verify New Backend POST /auth/register rejects an already registered email (409 CONFLICT).
+ * Safe non-mutating check: does not create a user account or send an OTP.
+ */
+export async function verifyNewBackendDuplicateEmailRejection(email, userDetails = {}) {
+  const res = await newBackendPost('/auth/register', {
+    user_email: email,
+    user_password: userDetails.password || 'TempUser@1234',
+    first_name: userDetails.firstName || 'Test',
+    last_name: userDetails.lastName || 'User',
+    user_contact: userDetails.phone || '+9745465657674',
+    user_birth_day: userDetails.birthDay || '10/01/2001',
+    nationality: userDetails.nationality || 'Indian',
+    gender: userDetails.gender || 'Male',
+    country_code: '+974',
+    country_id: NEW_BACKEND_COUNTRY_ID,
+    signed_news_letter: false,
+  });
+
+  expect(res.status).toBe(409);
+  const json = await res.json();
+  expect(json.success).toBe(false);
+  expect(json.statusCode).toBe(409);
+  expect(json.error?.code).toBe('CONFLICT');
+  expect(json.message).toMatch(/already registered/i);
+
+  return json;
+}
+
+/**
+ * Verify New Backend POST /auth/verify-email-otp contract against an unknown probe account.
+ * Confirms the endpoint is active on New Backend without triggering OTPs or modifying real accounts.
+ */
+export async function verifyNewBackendOtpEndpointContract() {
+  const res = await newBackendPost('/auth/verify-email-otp', {
+    email: 'nonexistent_contract_probe@invalid.example',
+    otp: '0000',
+  });
+
+  expect(res.status).toBe(400);
+  const json = await res.json();
+  expect(json.success).toBe(false);
+  expect(json.statusCode).toBe(400);
+  expect(json.error?.code).toBe('BAD_REQUEST');
+  expect(json.message).toMatch(/user not found/i);
+
+  return json;
+}
+
+/**
+ * Navigate to Sign Up modal from Home and validate the nationalities proxy call.
  */
 export async function navigateToSignup(page) {
   await page.goto(`${BASE_URL}/home`, {
-    waitUntil: 'domcontentloaded'
+    waitUntil: 'domcontentloaded',
   });
 
-  await dismissHomePopupIfPresent(page);
-  await page.getByRole('navigation').getByRole('button').nth(1).click();
-  await page.getByRole('button', { name: 'Sign Up' }).click();
+  await closePosterIfVisible(page);
+
+  const navButton = page
+    .getByRole('navigation')
+    .getByRole('button')
+    .filter({ hasText: /^$/ })
+    .nth(1);
+
+  await expect(navButton).toBeVisible();
+  await navButton.click();
+
+  const signUpTrigger = page.getByRole('button', { name: 'Sign Up' });
+  try {
+    await expect(signUpTrigger).toBeVisible({ timeout: 3000 });
+  } catch {
+    await navButton.click();
+    await expect(signUpTrigger).toBeVisible();
+  }
+
+  const nationalitiesPromise = page.waitForResponse(
+    (res) =>
+      res.url().includes('/api/nationalities') &&
+      res.request().method() === 'GET'
+  );
+
+  await signUpTrigger.click();
 
   await expect(
     page.getByRole('heading', { name: 'Sign Up', exact: true })
   ).toBeVisible();
+
+  const natRes = await nationalitiesPromise;
+  expect(natRes.status()).toBe(200);
+  expect(natRes.url()).toContain(`country_id=${NEW_BACKEND_COUNTRY_ID}`);
+  const natJson = await natRes.json();
+  expect(natJson.success).toBe(true);
+  expect(natJson.statusCode).toBe(200);
+  expect(Array.isArray(natJson.data)).toBe(true);
+  expect(natJson.data.length).toBeGreaterThan(0);
 }
 
 /**
- * Generate dynamic user data for signup
+ * Generate dynamic user data for signup.
  */
 export function generateSignupUser() {
   const timestamp = Date.now();
@@ -75,16 +143,18 @@ export function generateSignupUser() {
     password: 'TempUser@123',
     phone: `9${Math.floor(100000000 + Math.random() * 900000000)}`,
     gender: Math.random() > 0.5 ? 'Male' : 'Female',
+    nationality: 'Indian',
     dob: {
       year: (new Date().getFullYear() - 25).toString(),
       month: 'January',
-      day: '10'
-    }
+      day: '10',
+    },
+    subscribeNewsletter: true,
   };
 }
 
 /**
- * Fill signup form with provided user data
+ * Fill signup form with provided user data.
  */
 export async function fillSignupForm(page, user) {
   await page.getByRole('textbox', { name: /first name/i }).fill(user.firstName);
@@ -93,28 +163,27 @@ export async function fillSignupForm(page, user) {
   await page.getByRole('textbox', { name: 'Enter your password' }).fill(user.password);
   await page.getByRole('textbox', { name: 'Confirm your password' }).fill(user.password);
 
-  //DOB dropdowns
-// Year
-await page.locator('div').filter({ hasText: /^Year$/ }).nth(1).getByRole('combobox').click();
-await page.getByRole('option', { name: user.dob.year }).click();
+  // DOB dropdowns
+  await page.locator('div').filter({ hasText: /^Year$/ }).nth(1).getByRole('combobox').click();
+  await page.getByRole('option', { name: user.dob.year }).click();
 
-// Month
-await page.locator('div').filter({ hasText: /^Month$/ }).nth(2).getByRole('combobox').click();
-await page.getByRole('option', { name: user.dob.month }).click();
+  await page.locator('div').filter({ hasText: /^Month$/ }).nth(2).getByRole('combobox').click();
+  await page.getByRole('option', { name: user.dob.month }).click();
 
-// Day
-await page.locator('div').filter({ hasText: /^Day$/ }).nth(2).getByRole('combobox').click();
-await page.getByRole('option', { name: user.dob.day }).click();
+  await page.locator('div').filter({ hasText: /^Day$/ }).nth(2).getByRole('combobox').click();
+  await page.getByRole('option', { name: user.dob.day }).click();
 
   await page.getByRole('textbox', { name: /phone/i }).fill(user.phone);
 
   // Nationality
   await page.locator('div').filter({ hasText: /^Select your nationality$/ }).nth(1).getByRole('combobox').click();
-  await page.getByRole('option', { name: 'Indian' }).click();
+  await page.getByRole('option', { name: user.nationality || 'Indian' }).click();
 
   // Gender
-  await page.getByRole('radio',{name: user.gender,exact:true}).click();
+  await page.getByRole('radio', { name: user.gender, exact: true }).click();
 
   // Newsletter
-  await page.getByRole('checkbox').check();
+  if (user.subscribeNewsletter !== false) {
+    await page.getByRole('checkbox').check();
+  }
 }
