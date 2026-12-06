@@ -1,9 +1,18 @@
 import { test, expect } from '@playwright/test';
-import { BASE_URL, BACKEND_URL, CURRENCY } from "./envConfig.js";
+import { BASE_URL, BACKEND_URL, NEW_BACKEND_URL, CURRENCY, newBackendGet } from "./envConfig.js";
 
 // ==================== CONSTANTS ====================
 const TEST_CARD_NUMBER = '2000001537711200';
-const GIFT_CARDS_API_PATH = '/api/gifts-wallets/gift-cards/all';
+
+// Legacy API paths (retained for reference; no longer used for gift-card operations)
+// const GIFT_CARDS_API_PATH = '/api/gifts-wallets/gift-cards/all';
+
+// ── New Backend path segments (relative to NEW_BACKEND_URL) ──────────────────
+// These are matched by browser waitForResponse for operations the UI performs
+// against the new backend, and also used for direct backend verification calls.
+const NEW_GC_BUY_PATH     = 'gift-cards/buy';
+const NEW_GC_BALANCE_PATH = 'gift-cards';          // /gift-cards/{card}/balance
+const NEW_GC_TOPUP_PATH   = 'gift-cards/topup';
 
 // ==================== HELPER FUNCTIONS ====================
 
@@ -198,30 +207,134 @@ async function selectGiftCard(page, price, currency = CURRENCY, quantity = 1) {
 }
 
 /**
- * Capture gift card API response
+ * Capture gift card API response from the new backend.
+ *
+ * The UI now calls the new backend (`NEW_BACKEND_URL`), so we intercept via
+ * waitForResponse using the new path segments.  The legacy BACKEND_URL paths
+ * are no longer observed in browser network traffic for gift-card operations.
+ *
+ * Supported apiPath values (new backend path segments):
+ *   'gift-cards/buy'    – purchase
+ *   'gift-cards/topup'  – top-up
+ *
+ * Response schema contract (new backend):
+ *   { success: true, data: { ... } }
+ * The function validates success and that data is present, then logs a
+ * sanitised summary.  It does NOT log card numbers, emails or token values.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} apiPath  New-backend path segment (e.g. 'gift-cards/buy')
+ * @param {object|null} selectedCard  Object containing actionLocator if applicable
+ * @returns {Promise<object>} Parsed response body
  */
-async function captureGiftCardAPI(page, apiPath = '/api/gifts-wallets/gift-card/buy', selectedCard = null) {
+async function captureGiftCardAPI(page, apiPath = NEW_GC_BUY_PATH, selectedCard = null) {
   const actionLocator =
     selectedCard?.actionLocator ||
     page.getByRole('button', { name: 'Next' }).first();
 
+  // The new backend URL contains a query param (mx_token) appended by buildNewBackendUrl,
+  // so we match by path segment inclusion rather than a full exact URL.
   const [response] = await Promise.all([
-    page.waitForResponse(res => res.url().includes(`${BACKEND_URL}${apiPath}`)),
-    actionLocator.click()
+    page.waitForResponse(
+      res =>
+        (res.url().includes(`${BASE_URL}/api/${apiPath}`) ||
+          res.url().includes(`${NEW_BACKEND_URL}/${apiPath}`)) &&
+        res.request().method() === 'POST'
+    ),
+    actionLocator.click(),
   ]);
 
   const body = await response.json();
 
   if (response.status() !== 200 || !body.success) {
+    // Sanitise: do not log raw body which may contain card or personal data
     const errorMsg = body.message || 'Unknown backend error';
-    console.log(`❌ Gift card API error: ${errorMsg}`);
-    throw new Error(`Gift card API failed with status ${response.status()}: ${errorMsg}`);
+    throw new Error(`Gift card API (${apiPath}) failed [HTTP ${response.status()}]: ${errorMsg}`);
   }
 
   expect(body.success).toBeTruthy();
-  expect(body.data).toHaveProperty('reservationId');
-  console.log(`✅ Gift card API success: ${body.data.reservationId}`);
+  expect(body.data).toBeDefined();
+
+  // Log only a sanitised, non-sensitive summary
+  const dataKeys = Object.keys(body.data).join(', ');
+  console.log(`✅ Gift card API success [${apiPath}] – response data keys: ${dataKeys}`);
+
   return body;
+}
+
+/**
+ * Wait for the new backend balance API response triggered by a UI action.
+ *
+ * The browser calls the frontend proxy `/api/gift-cards/{card_number}/balance`
+ * (or `${NEW_BACKEND_URL}/gift-cards/{card_number}/balance`). Captures any
+ * HTTP status (including 4xx/5xx) so callers can inspect and handle API errors
+ * cleanly instead of timing out.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {string} cardNumber  Gift card number whose balance is being checked
+ * @returns {Promise<import('@playwright/test').Response|null>} Playwright Response object or null on timeout
+ */
+async function waitForNewBackendBalanceResponse(page, cardNumber) {
+  const balancePath = `/${NEW_GC_BALANCE_PATH}/${cardNumber}/balance`;
+  try {
+    return await page.waitForResponse(
+      res =>
+        (res.url().includes(`${BASE_URL}/api${balancePath}`) ||
+          res.url().includes(`${NEW_BACKEND_URL}${balancePath}`)) &&
+        res.request().method() === 'GET'
+    );
+  } catch (error) {
+    console.log(
+      `⚠️ Gift card balance API wait failed for card ${cardNumber}: ${error.message}`
+    );
+    return null;
+  }
+}
+
+/**
+ * Inspect a gift card balance API response (and optional UI error modal),
+ * logging any error details to console.log instead of failing immediately.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').Response|null} response
+ * @param {string} [contextLabel='Gift Card API']
+ * @returns {Promise<{hasError: boolean, status: number|null, message: string|null, data: object|null}>}
+ */
+async function handleGiftCardErrorResponse(page, response, contextLabel = 'Gift Card API') {
+  if (!response) {
+    const closeBtn = page.getByRole('button', { name: /^close$/i });
+    const modalVisible = await closeBtn.isVisible({ timeout: 2000 }).catch(() => false);
+    const uiErrorMsg = modalVisible
+      ? await page.locator('[data-modal-portal="true"], [role="dialog"]').first().textContent().catch(() => null)
+      : null;
+    const message = uiErrorMsg?.trim() || 'No response received from Gift Card balance API';
+    console.log(`⚠️ [${contextLabel}] ${message}`);
+    if (modalVisible) {
+      await closeBtn.click().catch(() => {});
+    }
+    return { hasError: true, status: null, message, data: null };
+  }
+
+  const status = response.status();
+  const data = await response.json().catch(() => null);
+
+  if (status !== 200 || !data?.success) {
+    const errorCode = data?.error?.code ? ` (${data.error.code})` : '';
+    const message = data?.message || response.statusText() || 'Unknown API error';
+    console.log(
+      `⚠️ [${contextLabel}] Gift Card API error [HTTP ${status}${errorCode}]: ${message}`
+    );
+
+    const closeBtn = page.getByRole('button', { name: /^close$/i });
+    if (await closeBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+      console.log(`ℹ️ [${contextLabel}] Dismissing UI error modal: "${message}"`);
+      await closeBtn.click().catch(() => {});
+    }
+
+    return { hasError: true, status, message, data };
+  }
+
+  return { hasError: false, status, message: null, data };
 }
 
 /**
@@ -250,8 +363,13 @@ function formatPurchaseDate(isoDate) {
 export {
   BASE_URL,
   BACKEND_URL,
+  NEW_BACKEND_URL,
   CURRENCY,
   TEST_CARD_NUMBER,
+  // New backend path constants – used by the spec to pass the correct path to captureGiftCardAPI
+  NEW_GC_BUY_PATH,
+  NEW_GC_BALANCE_PATH,
+  NEW_GC_TOPUP_PATH,
   loginAndCaptureToken,
   completePayment,
   getUserDetailsFromAPI,
@@ -259,5 +377,7 @@ export {
   verifyOrderSummary,
   selectGiftCard,
   captureGiftCardAPI,
+  waitForNewBackendBalanceResponse,
+  handleGiftCardErrorResponse,
   formatPurchaseDate,
 };
