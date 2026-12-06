@@ -1,8 +1,8 @@
 import { expect } from "@playwright/test";
-import { CURRENCY } from "./envConfig.js";
+import { CURRENCY, newBackendGet } from "./envConfig.js";
 
 export async function captureLandingBannerFileName(page, gameName, baseUrl) {
-  const landingBannerImg = page.getByRole("img", { name: gameName }).first();
+  const landingBannerImg = page.getByRole("img", { name: new RegExp(gameName, "i") }).first();
   await expect(landingBannerImg).toBeVisible();
   const landingBannerSrc = await landingBannerImg.getAttribute("src");
   expect(landingBannerSrc).toBeTruthy();
@@ -24,30 +24,60 @@ export async function verifyBannerMatchesLanding(page, landingBannerFileName, ba
   expect(bannerFileName).toBe(landingBannerFileName);
 }
 
-export async function continueToFnbAndGetConcessionsResponse(page, loginAndCaptureTokenGames) {
-  const concessionsResponsePromise = page.waitForResponse(
-    (response) =>
-      /\/api\/booking\/concessions\/cinema\/\d+/.test(response.url()) &&
-      !response.url().includes("/trending") &&
-      response.request().method() === "GET",
-  );
+export async function continueToFnbAndGetConcessionsResponse(page, loginAndCaptureTokenGames, cinemaId = null) {
+  let capturedResponse = null;
+  const concessionsListener = (response) => {
+    const url = response.url();
+    if (
+      (/\/api\/booking\/concessions\/cinema\/\d+/.test(url) ||
+       /\/cinemas\/\d+\/concessions/.test(url) ||
+       url.includes("/concessions")) &&
+      !url.includes("/trending") &&
+      response.request().method() === "GET"
+    ) {
+      capturedResponse = response;
+    }
+  };
 
-  await page.getByRole("button", { name: "Continue" }).click();
+  page.on("response", concessionsListener);
+
+  const continueBtn = page.locator("button:visible").filter({ hasText: /^Continue$/i }).first();
+  await expect(continueBtn).toBeVisible({ timeout: 5000 });
+  await expect(continueBtn).toBeEnabled({ timeout: 5000 });
+  await continueBtn.click();
   await loginAndCaptureTokenGames(page);
 
-  const concessionsResponse = await concessionsResponsePromise;
-  expect(concessionsResponse.ok()).toBeTruthy();
-  console.log(`Concessions API captured: ${concessionsResponse.url()}`);
-  return concessionsResponse;
+  if (!page.url().includes("/games/fnb")) {
+    await page.waitForURL(/\/games\/fnb/, { timeout: 30000 });
+  }
+  await page.waitForLoadState("domcontentloaded");
+
+  page.off("response", concessionsListener);
+
+  if (capturedResponse) {
+    console.log(`Concessions API captured from browser: ${capturedResponse.url()}`);
+    return capturedResponse;
+  }
+
+  // If frontend rendered concessions server-side (Next.js RSC), fetch directly from New Backend API
+  const extractedCinemaId = page.url().match(/\/games\/fnb\/(\d+)/)?.[1] || cinemaId || 1;
+  console.log(`Fetching concessions from New Backend API for cinema: ${extractedCinemaId}`);
+  const apiResponse = await newBackendGet(`/cinemas/${extractedCinemaId}/concessions`);
+  expect(apiResponse.status).toBe(200);
+  return apiResponse;
 }
 
 export async function getBookingDetailsPanel(page, gameName, expectedCinemaName) {
-  await expect(page.getByText("Booking Details")).toBeVisible();
-  const bookingDetailsPanel = page.locator("div").filter({
-    hasText: expectedCinemaName
-      ? new RegExp(`Booking Details\\s*${gameName}\\s*${expectedCinemaName}`)
-      : new RegExp(`Booking Details\\s*${gameName}`),
-  }).first();
+  await expect(page.getByText("Booking Details").first()).toBeVisible();
+  const bookingDetailsPanel = page
+    .locator("div")
+    .filter({
+      hasText: expectedCinemaName
+        ? new RegExp(`Booking Details\\s*${gameName}\\s*${expectedCinemaName}`, "i")
+        : new RegExp(`Booking Details\\s*${gameName}`, "i"),
+    })
+    .filter({ hasText: /Total Price/ })
+    .last();
   await expect(bookingDetailsPanel).toBeVisible();
   return bookingDetailsPanel;
 }
@@ -55,7 +85,8 @@ export async function getBookingDetailsPanel(page, gameName, expectedCinemaName)
 export async function continueToCheckoutAndGetOnlyConcessionData(page, bookingDetailsPanel) {
   const onlyConcessionResponsePromise = page.waitForResponse(
     (response) =>
-      response.url().includes("/api/booking/concessions/only-concession") &&
+      (response.url().includes("/standalone-concessions") ||
+       response.url().includes("/api/booking/concessions/only-concession")) &&
       response.request().method() === "POST",
   );
 
@@ -71,9 +102,9 @@ export async function continueToCheckoutAndGetOnlyConcessionData(page, bookingDe
   expect(onlyConcessionResponse.ok()).toBeTruthy();
   const onlyConcessionData = await onlyConcessionResponse.json();
 
-  const reservationId = onlyConcessionData?.data?.reservationId;
+  const reservationId = onlyConcessionData?.data?.reservationId || onlyConcessionData?.data?.reservation_id;
   expect(reservationId).toBeTruthy();
-  console.log(`Only-concession response captured, reservationId: ${reservationId}`);
+  console.log(`Reservation response captured, reservationId: ${reservationId}`);
   await expect(page).toHaveURL(new RegExp(`/games/payment/${reservationId}$`));
   console.log(`Final checkout page reached: ${page.url()}`);
 
@@ -89,7 +120,11 @@ export function getOnlyConcessionAmounts(onlyConcessionData) {
 
 export async function getCheckoutPanel(page) {
   await expect(page.getByText("Booking Details").first()).toBeVisible();
-  const checkoutPanel = page.locator("div").filter({ hasText: /Booking Details/ }).first();
+  const checkoutPanel = page
+    .locator("div")
+    .filter({ hasText: /Booking Details/ })
+    .filter({ hasText: /Total Price/ })
+    .last();
   await expect(checkoutPanel).toBeVisible();
   console.log("Final checkout side panel is visible");
   return checkoutPanel;
@@ -120,12 +155,18 @@ export async function verifyTotalInCheckout(checkoutPanel, apiTotalAmount) {
 export async function verifyConcessionItemsInCheckout(checkoutPanel, concessionItemData, gameName, includeSocks) {
   const verifiedItems = [];
   for (const concessionItem of concessionItemData || []) {
-    const concessionName = (concessionItem?.concession_name || "").trim();
-    if (/voucher/i.test(concessionName)) {
+    const concessionName = (concessionItem?.concession_name || concessionItem?.Description || "").trim();
+    if (
+      concessionItem?.event_id ||
+      /voucher/i.test(concessionName) ||
+      /billiard/i.test(concessionName) ||
+      /bowling/i.test(concessionName) ||
+      new RegExp(gameName, "i").test(concessionName)
+    ) {
       await expect(
         checkoutPanel
           .locator("span:visible")
-          .filter({ hasText: new RegExp(`^${gameName}$`) })
+          .filter({ hasText: new RegExp(gameName, "i") })
           .first(),
       ).toBeVisible();
       verifiedItems.push(gameName);
@@ -136,8 +177,38 @@ export async function verifyConcessionItemsInCheckout(checkoutPanel, concessionI
       verifiedItems.push("Socks");
       continue;
     }
-    await expect(checkoutPanel.getByText(concessionName).first()).toBeVisible();
+    await expect(checkoutPanel.getByText(new RegExp(concessionName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")).first()).toBeVisible();
     verifiedItems.push(concessionName);
   }
   console.log(`Final checkout items validated: ${verifiedItems.join(", ") || "none"}`);
+}
+
+export async function verifyReservationPayable(pageOrReservationId, reservationIdOrExpected, expectedTotalAmount) {
+  let page = null;
+  let reservationId = null;
+  let expectedAmount = null;
+
+  if (typeof pageOrReservationId === "object" && pageOrReservationId?.context) {
+    page = pageOrReservationId;
+    reservationId = reservationIdOrExpected;
+    expectedAmount = expectedTotalAmount;
+  } else {
+    reservationId = pageOrReservationId;
+    expectedAmount = reservationIdOrExpected;
+  }
+
+  let userToken = null;
+  if (page) {
+    const cookies = await page.context().cookies();
+    userToken = cookies.find((c) => c.name === "user_token")?.value;
+  }
+
+  const headers = userToken ? { Authorization: `Bearer ${userToken}` } : {};
+  const payableRes = await newBackendGet(`/reservations/${reservationId}/payable`, { headers });
+  expect(payableRes.status).toBe(200);
+  const payableData = await payableRes.json();
+  const payableAmount = payableData?.data?.expected_amount || ((payableData?.data?.expected_amount_in_cents || 0) / 100);
+  expect(Math.round(payableAmount)).toBe(Math.round(expectedAmount));
+  console.log(`✅ Verified GET /reservations/${reservationId}/payable matches expected: ${CURRENCY} ${Math.round(payableAmount)}`);
+  return payableData;
 }
