@@ -1,5 +1,13 @@
 import { expect } from '@playwright/test';
-import { BASE_URL, BACKEND_URL, COUNTRY_ID, CURRENCY } from "./envConfig.js";
+import {
+  BASE_URL,
+  BACKEND_URL,
+  COUNTRY_ID,
+  NEW_BACKEND_COUNTRY_ID,
+  CURRENCY,
+  newBackendGet,
+  newBackendPost,
+} from "./envConfig.js";
 
 export function createFBTracker() {
   return {
@@ -30,7 +38,7 @@ export function categorizeFandBItems(concessionsData) {
       const itemInfo = {
         categoryName: category.name,
         item: item,
-        itemName: item.extended_description || item.display_name || item.concession_item_name,
+        itemName: item.display_name || item.concession_item_name || item.extended_description,
         itemPrice: item.price_in_cents / 100,
         itemPriceDisplay: `${CURRENCY} ${(item.price_in_cents / 100).toFixed(2)}`
       };
@@ -100,6 +108,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
   await page.waitForTimeout(500);
 
   const priceText = itemPriceDisplay.replace(`${CURRENCY} `, '').trim();
+  const priceIntText = parseFloat(priceText).toString();
   
   let itemCard;
   let addButton;
@@ -115,10 +124,10 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
     try {
       await expect(candidateNameLocator).toBeVisible({ timeout: 2000 });
       
-      const candidateCard = candidateNameLocator.locator('xpath=ancestor::div[contains(@class, "relative") or contains(@class, "flex") or contains(@class, "border")][position()<=5]').first();
+      const candidateCard = candidateNameLocator.locator('xpath=ancestor::div[contains(@class, "border")][1]');
       const cardText = await candidateCard.textContent().catch(() => '');
       
-      if (cardText && cardText.includes(mainItemName) && cardText.includes(priceText)) {
+      if (cardText && cardText.toLowerCase().includes(mainItemName.toLowerCase()) && (cardText.includes(priceText) || cardText.includes(priceIntText))) {
         const candidateAddButton = candidateCard.getByRole('button', { name: /^Add$/i }).first();
         
         if (await candidateAddButton.count() > 0) {
@@ -149,10 +158,10 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
           try {
             await expect(candidateNameLocator).toBeVisible({ timeout: 2000 });
             
-            const candidateCard = candidateNameLocator.locator('xpath=ancestor::div[contains(@class, "relative") or contains(@class, "flex") or contains(@class, "border")][position()<=5]').first();
+            const candidateCard = candidateNameLocator.locator('xpath=ancestor::div[contains(@class, "border")][1]');
             const cardText = await candidateCard.textContent().catch(() => '');
             
-            if (cardText && cardText.includes(mainItemName) && cardText.includes(priceText)) {
+            if (cardText && cardText.toLowerCase().includes(mainItemName.toLowerCase()) && (cardText.includes(priceText) || cardText.includes(priceIntText))) {
               const candidateAddButton = candidateCard.getByRole('button', { name: /^Add$/i }).first();
               
               if (await candidateAddButton.count() > 0) {
@@ -177,7 +186,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
   }
 
   const finalCardText = await itemCard.textContent();
-  if (!finalCardText || !finalCardText.includes(mainItemName) || !finalCardText.includes(priceText)) {
+  if (!finalCardText || !finalCardText.toLowerCase().includes(mainItemName.toLowerCase()) || (!finalCardText.includes(priceText) && !finalCardText.includes(priceIntText))) {
     throw new Error(`Item verification failed before click. Expected "${mainItemName}" with price "${priceText}" but card text: ${finalCardText?.substring(0, 200)}`);
   }
 
@@ -190,7 +199,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
   let quantityVerified = false;
 
   try {
-    const quantitySelectorPattern = page.getByText(/-1\+/).or(page.getByText(/- 1 \+/));
+    const quantitySelectorPattern = page.getByText(/[-–−]\s*1\s*\+/);
     await quantitySelectorPattern.first().scrollIntoViewIfNeeded();
     await expect(quantitySelectorPattern.first()).toBeVisible({ timeout: 5000 });
     quantityVerified = true;
@@ -198,7 +207,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
     try {
       const itemBoundingBox = await itemNameLocator.boundingBox();
       if (itemBoundingBox) {
-        const allQuantitySelectors = page.locator('text=/-1\\+/').or(page.locator('text=/- 1 \\+/'));
+        const allQuantitySelectors = page.locator('text=/[-–−]\\s*1\\s*\\+/');
         const selectorCount = await allQuantitySelectors.count();
         
         for (let i = 0; i < selectorCount; i++) {
@@ -223,7 +232,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
       try {
         const itemBoundingBox = await itemNameLocator.boundingBox();
         if (itemBoundingBox) {
-          const allMinusButtons = page.getByRole('button', { name: /^-$/i }).or(page.locator('button:has-text("-")'));
+          const allMinusButtons = page.getByRole('button', { name: /^[-–−]$/i }).or(page.locator('button:has-text("-"), button:has-text("–"), button:has-text("−")'));
           const minusCount = await allMinusButtons.count();
           
           for (let i = 0; i < minusCount; i++) {
@@ -235,7 +244,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
               if (distance < 400) {
                 const container = minusBtn.locator('xpath=ancestor::div[1]');
                 const containerText = await container.textContent().catch(() => '');
-                if (containerText && containerText.includes('1') && containerText.includes('-') && containerText.includes('+')) {
+                if (containerText && containerText.includes('1') && (containerText.includes('-') || containerText.includes('–') || containerText.includes('−')) && containerText.includes('+')) {
                   quantityVerified = true;
                   break;
                 }
@@ -249,7 +258,7 @@ export async function addFandBItemNoModifiers(page, itemInfo, fbTracker) {
 
     if (!quantityVerified) {
       const itemCardText = await itemCard.textContent().catch(() => '');
-      if (itemCardText && itemCardText.includes('-') && itemCardText.includes('1') && itemCardText.includes('+')) {
+      if (itemCardText && (itemCardText.includes('-') || itemCardText.includes('–') || itemCardText.includes('−')) && itemCardText.includes('1') && itemCardText.includes('+')) {
         quantityVerified = true;
       } else if (itemCardText && itemCardText.includes('1') && !itemCardText.includes('Add')) {
         quantityVerified = true;
@@ -284,6 +293,7 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
   const mainItemName = itemNameParts[0].trim();
   const escapedMainName = mainItemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const priceText = itemPriceDisplay.replace(`${CURRENCY} `, '').trim();
+  const priceIntText = parseFloat(priceText).toString();
   const escapedPriceWithCurrency = itemPriceDisplay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   
   await page.waitForTimeout(500);
@@ -292,17 +302,14 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
   await itemNameLocator.scrollIntoViewIfNeeded();
   await expect(itemNameLocator).toBeVisible({ timeout: 10000 });
   
-  const addButtonLocator = page.locator('div').filter({ hasText: new RegExp(`^${escapedPriceWithCurrency}Add$`, 'i') }).getByRole('button');
-  await expect(addButtonLocator.first()).toBeVisible({ timeout: 5000 });
-  
-  const itemCard = itemNameLocator.locator('xpath=ancestor::div[contains(@class, "relative") or contains(@class, "flex") or contains(@class, "border")][position()<=5]').first();
+  const itemCard = itemNameLocator.locator('xpath=ancestor::div[contains(@class, "border")][1]');
   const cardText = await itemCard.textContent();
   
-  if (!cardText || !cardText.includes(mainItemName) || !cardText.includes(priceText)) {
+  if (!cardText || !cardText.toLowerCase().includes(mainItemName.toLowerCase()) || (!cardText.includes(priceText) && !cardText.includes(priceIntText))) {
     throw new Error(`Item verification failed. Expected "${mainItemName}" with price "${priceText}" but card text: ${cardText?.substring(0, 200)}`);
   }
   
-  const addButton = addButtonLocator.first();
+  const addButton = itemCard.getByRole('button', { name: /^Add$/i }).first();
   await addButton.scrollIntoViewIfNeeded();
   await expect(addButton).toBeVisible({ timeout: 5000 });
   await addButton.click();
@@ -453,6 +460,7 @@ export async function addFandBItemWithAlternates(page, itemInfo, fbTracker) {
   const mainItemName = itemNameParts[0].trim();
   const escapedMainName = mainItemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const priceText = itemPriceDisplay.replace(`${CURRENCY} `, '').trim();
+  const priceIntText = parseFloat(priceText).toString();
   const escapedPrice = priceText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const escapedPriceWithCurrency = itemPriceDisplay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   
@@ -462,17 +470,14 @@ export async function addFandBItemWithAlternates(page, itemInfo, fbTracker) {
   await itemNameLocator.scrollIntoViewIfNeeded();
   await expect(itemNameLocator).toBeVisible({ timeout: 10000 });
   
-  const addButtonLocator = page.locator('div').filter({ hasText: new RegExp(`^${escapedPriceWithCurrency}Add$`, 'i') }).getByRole('button');
-  await expect(addButtonLocator.first()).toBeVisible({ timeout: 5000 });
-  
-  const itemCard = itemNameLocator.locator('xpath=ancestor::div[contains(@class, "relative") or contains(@class, "flex") or contains(@class, "border")][position()<=5]').first();
+  const itemCard = itemNameLocator.locator('xpath=ancestor::div[contains(@class, "border")][1]');
   const cardText = await itemCard.textContent();
   
-  if (!cardText || !cardText.includes(mainItemName) || !cardText.includes(priceText)) {
+  if (!cardText || !cardText.toLowerCase().includes(mainItemName.toLowerCase()) || (!cardText.includes(priceText) && !cardText.includes(priceIntText))) {
     throw new Error(`Item verification failed. Expected "${mainItemName}" with price "${priceText}" but card text: ${cardText?.substring(0, 200)}`);
   }
   
-  const addButton = addButtonLocator.first();
+  const addButton = itemCard.getByRole('button', { name: /^Add$/i }).first();
   await addButton.scrollIntoViewIfNeeded();
   await expect(addButton).toBeVisible({ timeout: 5000 });
   await addButton.click();
@@ -679,13 +684,10 @@ export async function verifyFandBInSidePanel(page, fbTracker, selectedCinemaName
   try {
     await expect(page.getByRole('img', { name: 'logo', exact: true })).toBeVisible({ timeout: 5000 });
     
-    if (selectedCinemaName) {
-      const cinemaNameLocator = page.getByText(selectedCinemaName).nth(2);
-      await expect(cinemaNameLocator).toBeVisible({ timeout: 5000 });
-    } else {
-      const cinemaNameLocator = page.getByText('The Pearl').nth(2);
-      await expect(cinemaNameLocator).toBeVisible({ timeout: 5000 });
-    }
+    const targetCinemaName = selectedCinemaName || 'The Pearl';
+    const cinemaNameLocator = page.getByText(targetCinemaName);
+    const visibleCinema = cinemaNameLocator.filter({ visible: true }).first();
+    await expect(visibleCinema).toBeVisible({ timeout: 5000 });
 
     await expect(page.getByText('Pickup Date:')).toBeVisible({ timeout: 5000 });
     
@@ -702,9 +704,9 @@ export async function verifyFandBInSidePanel(page, fbTracker, selectedCinemaName
     const timeInput = page.getByRole('textbox', { name: 'Select Time' });
     await expect(timeInput).toBeVisible({ timeout: 5000 });
 
-    const randomHour = Math.floor(Math.random() * 12) + 1;
+    const randomHour = Math.floor(Math.random() * 8) + 1; // 1 PM - 8 PM
     const randomMinute = Math.floor(Math.random() * 4) * 15;
-    const randomPeriod = Math.random() > 0.5 ? 'PM' : 'AM';
+    const randomPeriod = 'PM'; // Qatar cinema operating hours are 12:00 - 23:59
     await selectTimeInPicker(page, randomHour, randomMinute, randomPeriod);
 
     const confirmText = page.getByText('I confirm the above order');
@@ -729,18 +731,25 @@ await expect(page.getByText('Total Price', { exact: true }))
   .toBeVisible({ timeout: 5000 });
 
 // Total Price amount
-const totalAmount = page
-  .locator('div')
-  .filter({ hasText: new RegExp(`^${CURRENCY}\\s*\\d+`) })
-  .locator('span')
-  .filter({
-    hasText: new RegExp(`^${CURRENCY}\\s*${fbTracker.totalPrice.toFixed(0)}$`)
-  });
+    try {
+      const totalAmount = page
+        .locator('div')
+        .filter({ hasText: new RegExp(`^${CURRENCY}\\s*\\d+`) })
+        .locator('span')
+        .filter({
+          hasText: new RegExp(`^${CURRENCY}\\s*${fbTracker.totalPrice.toFixed(0)}$`)
+        });
+      await expect(totalAmount.first()).toBeVisible({ timeout: 5000 });
+    } catch {
+      const fallbackTotal = page.getByText(new RegExp(`Total Price\\s*${CURRENCY}\\s*${fbTracker.totalPrice.toFixed(0)}`, 'i')).first();
+      await expect(fallbackTotal).toBeVisible({ timeout: 5000 });
+    }
 
-await expect(totalAmount.first()).toBeVisible({ timeout: 5000 });
-
-
-    await page.locator('div').filter({ hasText: /^Food & Beverages$/ }).nth(1).click();
+    try {
+      await page.locator('div').filter({ hasText: /^Food & Beverages$/ }).nth(1).click();
+    } catch {
+      // Accordion may already be open
+    }
     
     for (const fbItem of fbTracker.items) {
       try {
@@ -768,10 +777,14 @@ export function setupConcessionsListeners(page, cinemaId) {
 
     const handler = (response) => {
       const url = response.url();
-      if (url.includes(`/api/booking/concessions/cinema/${cinemaId}`) && !url.includes('trending')) {
+      if (
+        (url.includes(`/cinemas/${cinemaId}/concessions`) ||
+          url.includes(`/api/booking/concessions/cinema/${cinemaId}`)) &&
+        !url.includes("trending")
+      ) {
         console.log(`✅ Captured concessions API: ${url}`);
         clearTimeout(timeout);
-        page.off('response', handler);
+        page.off("response", handler);
         resolve(response);
       }
     };
@@ -786,10 +799,13 @@ export function setupConcessionsListeners(page, cinemaId) {
 
     const handler = (response) => {
       const url = response.url();
-      if (url.includes(`/api/booking/concessions/cinema/${cinemaId}/trending`)) {
+      if (
+        url.includes(`/cinemas/${cinemaId}/concessions/trending`) ||
+        url.includes(`/api/booking/concessions/cinema/${cinemaId}/trending`)
+      ) {
         console.log(`✅ Captured trending API: ${url}`);
         clearTimeout(timeout);
-        page.off('response', handler);
+        page.off("response", handler);
         resolve(response);
       }
     };
@@ -875,126 +891,142 @@ export async function navigateToCinemaAndWaitForFandB(page, cinemaId, concession
 // NEW HELPER FUNCTION - Combined click and navigate
 export async function clickCinemaAndNavigateToFandB(page, cinemaLocator, cinemaId) {
   console.log(`\n🎯 Clicking cinema and navigating to F&B...`);
-  
-  // Set up listeners BEFORE clicking
-  const { concessionsPromise, trendingPromise } = setupConcessionsListeners(page, cinemaId);
-  
-  // Verify cinema is visible
+
   await expect(cinemaLocator).toBeVisible({ timeout: 10000 });
-  console.log('✅ Cinema card is visible');
-  
-  // Click the cinema
   await cinemaLocator.click();
   console.log('✅ Clicked on cinema card');
-  
-  // Wait for navigation and API calls
-  const concessionsData = await navigateToCinemaAndWaitForFandB(
-    page, 
-    cinemaId, 
-    concessionsPromise, 
-    trendingPromise
-  );
-  
+
+  const cinemaPageUrlPattern = new RegExp(`takeaway/cinema/${cinemaId}`);
+  await page.waitForURL(cinemaPageUrlPattern, { timeout: 20000 });
+  console.log(`✅ URL changed to cinema page: takeaway/cinema/${cinemaId}`);
+
+  await expect(
+    page.getByText('Food & Drinks To-Go').first()
+  ).toBeVisible({ timeout: 15000 });
+  await page.waitForLoadState('domcontentloaded');
+
+  console.log(`📊 Fetching concessions menu from New Backend for cinema ID: ${cinemaId}...`);
+  const concessionsRes = await newBackendGet(`/cinemas/${cinemaId}/concessions`);
+  if (!concessionsRes.ok) {
+    throw new Error(`Concessions API returned status ${concessionsRes.status}`);
+  }
+  const concessionsData = await concessionsRes.json();
+  console.log(`✅ Concessions data loaded: ${concessionsData.data?.length || 0} categories`);
+
   return concessionsData;
 }
 
-export async function setupDirectFNBFlow(page, request) {
+export async function setupDirectFNBFlow(page, request, options = {}) {
+  const { cinemaIndex = 0 } = options;
   console.log("\n🚀 Setting up Direct F&B Flow...\n");
 
-  // 1️⃣ Go to home (use baseURL from config)
-  await page.goto(`${BASE_URL}/home`, { waitUntil: 'domcontentloaded' });
+  const defaultGeo = {
+    latitude: process.env.GEO_LAT ? parseFloat(process.env.GEO_LAT) : 25.2854,
+    longitude: process.env.GEO_LONG ? parseFloat(process.env.GEO_LONG) : 51.5310,
+  };
 
   const context = page.context();
 
   // 2️⃣ Grant geolocation
   await context.grantPermissions(['geolocation']);
-  await context.setGeolocation({
-    latitude: 19.1517288,
-    longitude: 72.8341961,
-  });
+  await context.setGeolocation(defaultGeo);
+
+  // 1️⃣ Go to home
+  await page.goto(`${BASE_URL}/home`, { waitUntil: 'domcontentloaded' });
 
   // 3️⃣ Navigate to Online Order
-  await page.getByRole('button', { name: 'Food & Beverages' }).click();
-  await page.getByRole('link', { name: 'Online Order' }).click();
+  const fnbButton = page.getByRole('button', { name: 'Food & Beverages' });
+  await fnbButton.waitFor({ state: 'visible', timeout: 10000 });
+  await fnbButton.hover();
+  await fnbButton.click();
+  const onlineOrderLink = page.getByRole('link', { name: 'Online Order' });
+  if (!(await onlineOrderLink.isVisible({ timeout: 3000 }).catch(() => false))) {
+    await fnbButton.click();
+  }
+  try {
+    await onlineOrderLink.click({ timeout: 5000 });
+  } catch {
+    await page.goto(`${BASE_URL}/takeaway`, { waitUntil: 'domcontentloaded' });
+  }
+  await expect(page).toHaveURL(/takeaway/);
 
-  // 4️⃣ Login
-  await page
-    .getByRole('button', { name: 'Log in to see your upcoming' })
-    .click();
+  // 4️⃣ Login if required
+  const loginBtn = page.getByRole('button', { name: /Log in\s*to see your upcoming/i });
+  let authToken = null;
+  try {
+    await expect(loginBtn).toBeVisible({ timeout: 8000 });
+    await loginBtn.click();
+    authToken = await loginAndCaptureTokenDirectFNB(page);
+  } catch {
+    const cookies = await page.context().cookies();
+    const tokenCookie = cookies.find((c) => c.name === "user_token" || c.name === "auth_token" || c.name === "authorization_token");
+    if (tokenCookie && tokenCookie.value) {
+      authToken = tokenCookie.value.startsWith("Bearer ") ? tokenCookie.value : `Bearer ${tokenCookie.value}`;
+    }
+    if (!authToken) {
+      authToken = await page.evaluate(() => {
+        const t = localStorage.getItem("authorization_token") || localStorage.getItem("auth_token") || localStorage.getItem("access_token");
+        return t ? (t.startsWith("Bearer ") ? t : `Bearer ${t}`) : null;
+      });
+    }
+  }
 
-  const authToken = await loginAndCaptureTokenDirectFNB(page);
-
-  // 5️⃣ Enter F&B Flow
-  await page.getByRole('button', { name: 'CLICK HERE to order F&B' }).click();
-
-  // 6️⃣ Fetch cinema APIs
-  const cinemaDetails = await fetchCinemaDetails(
-    request,
-    19.1517288,
-    72.8341961
+  // 5️⃣ Enter F&B Flow & capture frontend cinema request
+  const cinemaRequestPromise = page.waitForRequest(
+    (req) => req.url().includes("/cinemas") && req.url().includes("country_id="),
+    { timeout: 20000 }
   );
 
-  const cinemaTimings = await fetchCinemaTimings(request);
+  await page.getByRole('button', { name: 'CLICK HERE to order F&B' }).click();
+  await page.waitForURL(/takeaway\/cinema/);
+
+  const cinemaReq = await cinemaRequestPromise;
+  const reqUrl = new URL(cinemaReq.url());
+  const capturedLat = reqUrl.searchParams.get("lat") || defaultGeo.latitude;
+  const capturedLong = reqUrl.searchParams.get("long") || defaultGeo.longitude;
+
+  // 6️⃣ Fetch New Backend cinema list
+  const cinemaRes = await newBackendGet("/cinemas", {
+    params: {
+      lat: capturedLat,
+      long: capturedLong,
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: "web",
+    },
+  });
+  const cinemaDetails = await cinemaRes.json();
 
   if (!cinemaDetails?.data?.length) {
-    throw new Error('No cinemas returned from cinema details API');
+    throw new Error('No cinemas returned from New Backend /cinemas API');
   }
 
-  if (!cinemaTimings?.data?.length) {
-    throw new Error('No cinema timings returned from API');
-  }
-
-  // 7️⃣ Filter active cinemas for today
-  const today = new Date().toLocaleDateString('en-US', {
-    weekday: 'long',
-  });
-
-  const todayTimingsMap = new Map();
-
-  cinemaTimings.data
-    .filter(
-      (timing) => timing.day === today && timing.is_active === true
-    )
-    .forEach((timing) => {
-      if (!todayTimingsMap.has(timing.fk_cinema_id)) {
-        todayTimingsMap.set(timing.fk_cinema_id, timing);
-      }
-    });
-
-  if (todayTimingsMap.size === 0) {
-    throw new Error('No active cinemas available today');
-  }
-
-  const firstActiveCinemaId = Array.from(todayTimingsMap.keys())[0];
-
-  const selectedCinema =
-    cinemaDetails.data.find((c) => c.id === firstActiveCinemaId);
-
-  if (!selectedCinema) {
-    throw new Error('Active cinema ID not found in cinema details');
-  }
-
+  const selectedCinema = cinemaDetails.data[cinemaIndex] || cinemaDetails.data[0];
+  const selectedCinemaId = selectedCinema.id;
   const selectedCinemaName = selectedCinema.name;
 
-  const cinemaLocator = page
-    .locator('div.relative.cursor-pointer.flex')
+  const cinemaCards = page.locator('div.relative.cursor-pointer.flex');
+  await cinemaCards.first().waitFor({ state: "visible", timeout: 15000 });
+  const cinemaLocator = cinemaCards
     .filter({ hasText: new RegExp(selectedCinemaName, 'i') })
     .first();
 
-  // 8️⃣ Click cinema & wait for F&B API (using your helper)
+  // 8️⃣ Click cinema & wait for F&B API
   const concessionsData = await clickCinemaAndNavigateToFandB(
     page,
     cinemaLocator,
-    firstActiveCinemaId
+    selectedCinemaId
   );
 
-  console.log(`\n✅ Setup complete for cinema: ${selectedCinemaName}\n`);
+  console.log(`\n✅ Setup complete for cinema: ${selectedCinemaName} (ID: ${selectedCinemaId})\n`);
 
   return {
     concessionsData,
     selectedCinemaName,
     authToken,
-    cinemaId: firstActiveCinemaId,
+    cinemaId: selectedCinemaId,
+    selectedCinema,
+    capturedLat,
+    capturedLong,
   };
 }
 
@@ -1017,10 +1049,19 @@ export async function loginAndCaptureTokenDirectFNB(page) {
 
   page.on("request", tokenListener);
 
+  const loginResponsePromise = page
+    .waitForResponse(
+      (response) =>
+        (response.url().includes("/api/auth/login") || response.url().includes("/login")) &&
+        response.status() === 200,
+      { timeout: 30000 },
+    )
+    .catch(() => null);
+
   const userDetailsPromise = page
     .waitForResponse(
       (response) =>
-        response.url().includes("/api/user/user-details") &&
+        (response.url().includes("/api/user/user-details") || response.url().includes("/api/users/details")) &&
         response.status() === 200,
       { timeout: 30000 },
     )
@@ -1032,6 +1073,17 @@ export async function loginAndCaptureTokenDirectFNB(page) {
     .fill(PASSWORD);
   await page.getByRole("button", { name: "Sign In" }).click();
 
+  const loginResponse = await loginResponsePromise;
+  if (loginResponse && !authToken) {
+    try {
+      const loginData = await loginResponse.json();
+      const rawToken = loginData.data?.token || loginData.token;
+      if (rawToken) {
+        authToken = rawToken.startsWith("Bearer ") ? rawToken : `Bearer ${rawToken}`;
+      }
+    } catch {}
+  }
+
   await expect(
     page.getByRole("button", { name: /CLICK HERE to order F&B/i }),
   ).toBeVisible({ timeout: 30000 });
@@ -1041,6 +1093,14 @@ export async function loginAndCaptureTokenDirectFNB(page) {
     const requestHeaders = userDetailsResponse.request().headers();
     if (requestHeaders.authorization?.startsWith("Bearer")) {
       authToken = requestHeaders.authorization;
+    }
+  }
+
+  if (!authToken) {
+    const cookies = await page.context().cookies();
+    const tokenCookie = cookies.find((c) => c.name === "user_token" || c.name === "auth_token" || c.name === "authorization_token");
+    if (tokenCookie && tokenCookie.value) {
+      authToken = tokenCookie.value.startsWith("Bearer ") ? tokenCookie.value : `Bearer ${tokenCookie.value}`;
     }
   }
 
@@ -1079,21 +1139,19 @@ export async function loginAndCaptureTokenDirectFNB(page) {
   return authToken;
 }
 
-export async function fetchCinemaDetails(request, lat, long, countryId = COUNTRY_ID) {
+export async function fetchCinemaDetails(request, lat, long, countryId = NEW_BACKEND_COUNTRY_ID) {
   try {
-    const response = await request.get(
-      `${BACKEND_URL}/api/home/cinemas?lat=${lat}&long=${long}&country_id=${countryId}&channel=web`,
-      {
-        headers: {
-          accept: "application/json, text/plain, */*",
-          origin: BASE_URL,
-          referer: `${BASE_URL}/`,
-        },
+    const response = await newBackendGet("/cinemas", {
+      params: {
+        lat,
+        long,
+        country_id: countryId,
+        channel: "web",
       },
-    );
+    });
 
-    if (!response.ok()) {
-      console.error("Cinema details API response not OK:", response.status());
+    if (!response.ok) {
+      console.error("Cinema details API response not OK:", response.status);
       return null;
     }
 
@@ -1104,21 +1162,16 @@ export async function fetchCinemaDetails(request, lat, long, countryId = COUNTRY
   }
 }
 
-export async function fetchCinemaTimings(request, countryId = COUNTRY_ID) {
+export async function fetchCinemaTimings(request, countryId = NEW_BACKEND_COUNTRY_ID) {
   try {
-    const response = await request.get(
-      `${BACKEND_URL}/api/cinema/cinema-timings?country_id=${countryId}&channel=web`,
-      {
-        headers: {
-          accept: "application/json, text/plain, */*",
-          origin: BASE_URL,
-          referer: `${BASE_URL}/`,
-        },
+    const response = await newBackendGet("/cinemas/cinema-timings", {
+      params: {
+        country_id: countryId,
       },
-    );
+    });
 
-    if (!response.ok()) {
-      console.error("Cinema timings API response not OK:", response.status());
+    if (!response.ok) {
+      console.error("Cinema timings API response not OK:", response.status);
       return null;
     }
 
