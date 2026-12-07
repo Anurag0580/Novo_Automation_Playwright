@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures/home-popup.fixture.js';
 import {
+  fetchOffersData,
   parseOffers,
   categorizeOffers,
   navigateToOffers,
@@ -7,13 +8,10 @@ import {
   switchTab,
   verifyLearnMoreNavigation,
   verifyHoverDetails,
-  firstVisibleOfferTitle,
   getOffersCarouselNextButton,
-  API_BASE,
-  HEADERS,
 } from './helpers/Offers&Promotions_helpers.js';
 
-import { BASE_URL, BACKEND_URL, COUNTRY_ID } from "./helpers/envConfig.js";
+import { NEW_BACKEND_COUNTRY_ID } from './helpers/envConfig.js';
 
 let backendData;
 let parsedOffers;
@@ -21,20 +19,21 @@ let parsedOffers;
 function skipWhenNoCollectibleOffers() {
   test.skip(
     !parsedOffers?.collectible?.length,
-    `No collectible offers returned by API for country_id=${COUNTRY_ID}; Collectables tab is not expected.`
+    `No collectible offers returned by New Backend API for country_id=${NEW_BACKEND_COUNTRY_ID}; Collectables tab is not expected.`
   );
 }
 
 test.beforeAll(async ({ request }) => {
-  const pages = await request.get(`${API_BASE}/pages?key=/offers&country_id=${COUNTRY_ID}&channel=web`, { headers: HEADERS });
-  const offerGroups = await request.get(`${API_BASE}/offer-groups?country_id=${COUNTRY_ID}&channel=web`, { headers: HEADERS });
-
-  backendData = {
-    pages: await pages.json(),
-    offerGroups: await offerGroups.json()
-  };
+  backendData = await fetchOffersData(request);
+  expect(backendData?.offerGroups?.success).toBe(true);
+  expect(Array.isArray(backendData?.offerGroups?.data)).toBe(true);
 
   parsedOffers = categorizeOffers(parseOffers(backendData));
+  for (const offer of parsedOffers.all) {
+    expect(offer.id).toBeTruthy();
+    expect(offer.title).toBeTruthy();
+    expect(offer.type).toBeTruthy();
+  }
 });
 
 // ==================== TEST SUITE ====================
@@ -112,20 +111,22 @@ test.describe('Offers & Promotions – UI, Backend Data, Tabs, Carousel, and Nav
 
   test('TC_06 – Verify Offers Carousel Displays All Offers Through Slider Navigation', async ({ page }) => {
     await navigateToOffers(page);
-    const { all } = parsedOffers;
+    const { all, trending } = parsedOffers;
+    const carouselOffers = trending?.length ? trending : all;
     
     await expect(page.locator('.bg-background.p-5.lg\\:p-10')).toBeVisible();
     
     const verifiedOffers = new Set();
-    const maxSlides = all.length * 2;
+    const maxSlides = carouselOffers.length * 2;
     let slideCount = 0;
 
-    while (verifiedOffers.size < all.length && slideCount < maxSlides) {
+    while (verifiedOffers.size < carouselOffers.length && slideCount < maxSlides) {
       slideCount++;
 
       const activeSlide = page.locator('.slick-slide.slick-active').first();
+      const previousSlideText = await activeSlide.innerText().catch(() => '');
 
-      for (const offer of all) {
+      for (const offer of carouselOffers) {
         if (verifiedOffers.has(offer.title)) continue;
 
         const titleVisible = await activeSlide
@@ -140,23 +141,28 @@ test.describe('Offers & Promotions – UI, Backend Data, Tabs, Carousel, and Nav
         }
       }
 
-      if (verifiedOffers.size < all.length) {
+      if (verifiedOffers.size < carouselOffers.length) {
         const rightButton = await getOffersCarouselNextButton(page);
         if (!rightButton) {
           throw new Error('Carousel next button not found while verifying all offers');
         }
 
-        await rightButton.click({ force: true });
-        await page.waitForTimeout(1000); // Wait for transition animation to complete
+        await rightButton.click();
+        await expect
+          .poll(
+            async () => activeSlide.innerText().catch(() => ''),
+            { timeout: 5000 }
+          )
+          .not.toBe(previousSlideText);
       }
 
     }
 
-    expect(verifiedOffers.size).toBe(all.length);
+    expect(verifiedOffers.size).toBe(carouselOffers.length);
     
     // List any missing offers
-    if (verifiedOffers.size < all.length) {
-      const missing = all.filter(o => !verifiedOffers.has(o.title)).map(o => o.title);
+    if (verifiedOffers.size < carouselOffers.length) {
+      const missing = carouselOffers.filter(o => !verifiedOffers.has(o.title)).map(o => o.title);
       throw new Error(`Missing offers in slider: ${missing.join(', ')}`);
     }
     

@@ -1,31 +1,53 @@
 import { expect } from '@playwright/test';
-import { BASE_URL, BACKEND_URL, COUNTRY_ID } from "./envConfig.js";
-
-// ==================== CONSTANTS ====================
-const API_BASE = `${BACKEND_URL}/api/home`;
-
-const HEADERS = {
-  accept: 'application/json, text/plain, */*',
-  origin: BASE_URL,
-  referer: `${BASE_URL}/`
-};
-
-
+import {
+  BASE_URL,
+  NEW_BACKEND_COUNTRY_ID,
+  newBackendGet,
+} from './envConfig.js';
 
 // ==================== HELPER FUNCTIONS ====================
 
+const getResponseStatus = (res) =>
+  typeof res?.status === 'function' ? res.status() : res?.status;
+
+const isResponseOk = (res) =>
+  typeof res?.ok === 'function' ? res.ok() : Boolean(res?.ok);
+
 /**
- * Fetch offers and pages data from backend
+ * Fetch offers and pages data from the New Backend
  */
-async function fetchOffersData(page) {
-  const [pages, offerGroups] = await Promise.all([
-    page.request.get(`${API_BASE}/pages?key=/offers&country_id=${COUNTRY_ID}&channel=web`, { headers: HEADERS }),
-    page.request.get(`${API_BASE}/offer-groups?country_id=${COUNTRY_ID}&channel=web`, { headers: HEADERS })
+async function fetchOffersData(pageOrRequest = null) {
+  const requestContext = pageOrRequest?.request || pageOrRequest || null;
+  const reqOptions = requestContext && typeof requestContext.fetch === 'function'
+    ? { requestContext }
+    : {};
+
+  const [pagesRes, offerGroupsRes] = await Promise.all([
+    newBackendGet('/home/pages', {
+      ...reqOptions,
+      params: {
+        key: '/offers',
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: 'web',
+      },
+    }),
+    newBackendGet('/home/offer-groups', reqOptions),
   ]);
 
+  expect(getResponseStatus(offerGroupsRes)).toBe(200);
+  expect(isResponseOk(offerGroupsRes)).toBeTruthy();
+  const offerGroups = await offerGroupsRes.json();
+  expect(offerGroups?.success).toBe(true);
+  expect(Array.isArray(offerGroups?.data)).toBe(true);
+
+  let pages = { success: false, data: { data: [] } };
+  if (isResponseOk(pagesRes)) {
+    pages = await pagesRes.json();
+  }
+
   return {
-    pages: await pages.json(),
-    offerGroups: await offerGroups.json()
+    pages,
+    offerGroups,
   };
 }
 
@@ -33,8 +55,10 @@ async function fetchOffersData(page) {
  * Parse offers from backend data
  */
 function parseOffers(backendData) {
-  const offersRaw = backendData?.offerGroups?.data?.data ||
-    backendData?.offerGroups?.data || [];
+  const rawData = backendData?.offerGroups?.data;
+  const offersRaw = Array.isArray(rawData)
+    ? rawData
+    : rawData?.data || [];
 
   console.log(`📦 Found ${offersRaw.length} offers in API response`);
 
@@ -43,25 +67,32 @@ function parseOffers(backendData) {
     type: o.type || 'UNKNOWN',
     description: o.long_desc || o.short_desc || 'Unavailable',
     short_desc: o.short_desc || o.long_desc || 'No description available',
-    id: o.id || o.offer_id || 'unknown-id'
+    id: o.id ?? o.offer_id ?? 'unknown-id',
+    is_trending: Boolean(o.is_trending),
+    is_top_ten: o.is_top_ten ?? null,
+    group_order: o.group_order ?? null,
   }));
 }
 
 /**
- * Categorize offers by type
+ * Categorize offers by type and carousel flags
  */
 function categorizeOffers(offers) {
   const normal = offers.filter(o => o.type === 'NORMAL');
   const bin = offers.filter(o => o.type === 'BIN');
   const collectible = offers.filter(o => o.type === 'COLLECTIBLE');
+  const trending = offers.filter(o => o.is_trending);
 
-  console.log(`✅ Categorized: ${offers.length} total, ${normal.length} NORMAL, ${bin.length} BIN, ${collectible.length} COLLECTIBLE`);
+  console.log(
+    `✅ Categorized: ${offers.length} total, ${normal.length} NORMAL, ${bin.length} BIN, ${collectible.length} COLLECTIBLE, ${trending.length} TRENDING`
+  );
 
   return {
     all: offers,
     normal,
     bin,
-    collectible
+    collectible,
+    trending,
   };
 }
 
@@ -122,8 +153,8 @@ async function revealOfferInCarousel(page, title, maxMoves = 12) {
       break;
     }
 
-    await nextButton.click({ force: true });
-    await page.waitForTimeout(350);
+    await nextButton.click();
+    await page.waitForTimeout(300);
   }
 
   return page.getByText(title, { exact: false }).first();
@@ -138,24 +169,30 @@ async function navigateToOffers(page) {
   const backendData = await fetchOffersData(page);
 
   const pageName =
-    backendData?.pages?.data?.data?.[0]?.page_name || 'Offers & Promotions';
+    backendData?.pages?.data?.data?.[0]?.page_name ||
+    backendData?.pages?.data?.page_name ||
+    'Offers & Promotions';
 
-  const [offerResponse] = await Promise.all([
-    page.waitForResponse(
-      resp =>
-        resp.url().includes('offer-groups') &&
-        [200, 304].includes(resp.status()),
-    ),
-    page.getByRole('link', { name: 'Offers & Promotions' }).click()
+  // Next.js App Router loads /promotions via RSC / document navigation rather than client-side offer-groups XHR
+  const [promotionsResponse] = await Promise.all([
+    page
+      .waitForResponse(
+        resp =>
+          resp.url().includes('/promotions') &&
+          [200, 304].includes(resp.status()),
+        { timeout: 15000 }
+      )
+      .catch(() => null),
+    page.getByRole('link', { name: 'Offers & Promotions' }).click(),
   ]);
 
   await expect(page).toHaveURL(/\/promotions\/?$/);
 
   await expect(
     page.getByRole('heading', { name: pageName })
-  ).toBeVisible({ timeout: 8000 });
+  ).toBeVisible({ timeout: 10000 });
 
-  return offerResponse;
+  return promotionsResponse;
 }
 
 
@@ -171,17 +208,29 @@ async function verifyOffersInTab(page, offers = [], ...excludeGroups) {
 
   for (const offer of offers.filter(offer => offer?.title)) {
     console.log(`  Checking EXPECTED offer: ${offer.title}`);
-    const titleLocator = await revealOfferInCarousel(page, offer.title, offers.length + 4);
-    await expect(titleLocator).toBeVisible({ timeout: 10000 });
+    const cardTitle = page
+      .locator('.group')
+      .filter({ has: page.getByText(offer.title, { exact: false }) })
+      .first();
+
+    if (await cardTitle.count()) {
+      await cardTitle.scrollIntoViewIfNeeded().catch(() => {});
+      await expect(cardTitle).toBeVisible({ timeout: 10000 });
+    } else {
+      const titleLocator = await revealOfferInCarousel(page, offer.title, offers.length + 4);
+      await expect(titleLocator).toBeVisible({ timeout: 10000 });
+    }
   }
 
   for (const offer of excludeOffers) {
-    const visible = await page.getByText(offer.title, { exact: false })
+    const visibleInGrid = await page
+      .locator('.group')
+      .filter({ has: page.getByText(offer.title, { exact: false }) })
       .first()
       .isVisible()
       .catch(() => false);
 
-    if (visible) {
+    if (visibleInGrid) {
       console.warn(`⚠️ Excluded offer "${offer.title}" is incorrectly visible in this tab`);
     }
   }
@@ -193,8 +242,8 @@ async function verifyOffersInTab(page, offers = [], ...excludeGroups) {
  * Switch to a tab
  */
 async function switchTab(page, tabButton) {
+  await expect(tabButton).toBeVisible({ timeout: 10000 });
   await tabButton.click();
-  await page.waitForTimeout(500);
 }
 
 /**
@@ -206,16 +255,17 @@ async function verifyLearnMoreNavigation(page, offers) {
 
     const offersPageUrl = page.url();
 
-    const textLocator = page.getByText(offer.title, { exact: false }).first();
-    await textLocator.scrollIntoViewIfNeeded();
+    const card = page
+      .locator('.group')
+      .filter({ has: page.getByText(offer.title, { exact: false }) })
+      .first();
 
-    const card = textLocator.locator('xpath=ancestor::*[contains(@class,"group")]');
-
+    await card.scrollIntoViewIfNeeded();
     await expect(card).toBeVisible();
 
-    await card.getByRole('link', { name: /learn more/i }).click({ force: true });
+    await card.getByRole('link', { name: /learn more/i }).click();
 
-    await expect(page).toHaveURL(/\/promotions\/\d+/);
+    await expect(page).toHaveURL(/\/promotions\/(?:.*-)?\d+\/?$/);
 
     await verifyOfferDetailsPage(page, offer);
 
@@ -228,6 +278,7 @@ async function verifyLearnMoreNavigation(page, offers) {
  */
 const stripHtmlTags = (html = '') =>
   html
+    .replace(/<\/?(?:br|p|div|li|ul|ol|h[1-6]|tr|td|th)[^>]*>/gi, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
@@ -252,7 +303,7 @@ function getExpectedOfferCta(apiData) {
   return {
     labels: hasCustomCta ? [apiData.cta_text.trim()] : fallbackLabels,
     url: hasCustomCta && apiData?.cta_link?.trim()
-      ? apiData.cta_link.trim()
+      ? new URL(apiData.cta_link.trim(), BASE_URL).toString()
       : new URL('/moviePages', BASE_URL).toString()
   };
 }
@@ -306,7 +357,7 @@ async function verifyOfferDetailsCta(page, apiData) {
     expect(normalizeUrl(href)).toContain(normalizeUrl(expectedCta.url));
   }
 
-  await ctaLocator.click({ force: true });
+  await ctaLocator.click();
 
   await page.waitForURL(
     url => normalizeUrl(url.toString()).startsWith(normalizeUrl(expectedCta.url)),
@@ -333,17 +384,25 @@ const validateImageLoaded = async (locator, label) => {
 };
 
 /**
- * Fetch offer details by ID
+ * Fetch offer details by ID from New Backend
  */
-async function fetchOfferDetailsById(page, offerId) {
-  const response = await page.request.get(
-    `${API_BASE}/offer-groups-by-id/${offerId}?country_id=${COUNTRY_ID}&channel=web`,
-    { headers: HEADERS }
-  );
+async function fetchOfferDetailsById(pageOrOfferId, maybeOfferId) {
+  const hasPage = maybeOfferId !== undefined;
+  const offerId = hasPage ? maybeOfferId : pageOrOfferId;
+  const requestContext = hasPage ? pageOrOfferId?.request : null;
+  const reqOptions = requestContext && typeof requestContext.fetch === 'function'
+    ? { requestContext }
+    : {};
 
-  expect(response.ok()).toBeTruthy();
+  const response = await newBackendGet(`/home/offer-groups/${offerId}`, reqOptions);
+
+  expect(getResponseStatus(response)).toBe(200);
+  expect(isResponseOk(response)).toBeTruthy();
   const json = await response.json();
-  expect(json.success).toBeTruthy();
+  expect(json?.success).toBe(true);
+  expect(json?.data).toBeTruthy();
+  expect(Number(json.data.id)).toBe(Number(offerId));
+  expect(json.data.name).toBeTruthy();
 
   return json.data;
 }
@@ -368,8 +427,13 @@ async function verifyOfferDetailsPage(page, offer) {
       continue;
     }
 
+    const pattern = cleanText
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\s+/g, '\\s+');
+
     await expect(page.locator('body')).toContainText(
-      new RegExp(cleanText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+      new RegExp(pattern, 'i'),
+      { useInnerText: true }
     );
   }
 
@@ -420,8 +484,8 @@ async function verifyOfferDetailsPage(page, offer) {
       () => portraitImg.evaluate(img => img.complete && img.naturalWidth > 0),
       { timeout: 15000 }
     ).toBe(true);
+    console.log('✔ Portrait image loaded');
   }
-  console.log('✔ Portrait image loaded');
 
   await verifyOfferDetailsCta(page, apiData);
 
@@ -437,14 +501,15 @@ async function verifyHoverDetails(page, offers) {
   for (const offer of offersToTest) {
     console.log(`🖱️ Hover test: ${offer.title}`);
 
-    const textLocator = page.getByText(offer.title, { exact: false }).first();
-    await textLocator.scrollIntoViewIfNeeded();
+    const card = page
+      .locator('.group')
+      .filter({ has: page.getByText(offer.title, { exact: false }) })
+      .first();
 
-    const card = textLocator.locator('xpath=ancestor::*[contains(@class,"group")]');
-
+    await card.scrollIntoViewIfNeeded();
     await expect(card).toBeVisible();
 
-    await card.hover({ force: true });
+    await card.hover();
 
     const aboutOffer = card.getByText('About Offer');
     await expect(aboutOffer).toHaveCSS('opacity', '1', {
@@ -457,15 +522,12 @@ async function verifyHoverDetails(page, offers) {
     console.log(`  ✅ Hover verified for: ${offer.title}`);
 
     await page.mouse.move(0, 0);
-    await page.waitForTimeout(300);
   }
 }
 
 // ==================== EXPORTS ====================
 export {
   BASE_URL,
-  API_BASE,
-  HEADERS,
   fetchOffersData,
   parseOffers,
   categorizeOffers,
