@@ -35,6 +35,18 @@ import {
   completePaymentWithGiftCard,
   applyPartialGiftCardAndProceedToCreditPayment,
   applyNovoWalletOnly,
+  selectMovieDynamicallyNewBackend,
+  getMovieDetailsNewBackend,
+  verifyMovieDetailsPageNewBackend,
+  dynamicBookingNewBackend,
+  authenticateAndConfirmAgeRatingNewBackend,
+  getSidePanelDataNewBackend,
+  selectSeatsNewBackend,
+  getConcessionsAndTrendingNewBackend,
+  verifyConcessionsReservationUpdateNewBackend,
+  applyAndRemoveNovoWalletNewBackend,
+  applyPartialGiftCardNewBackend,
+  selectSeatsSameAreaNewBackend,
 } from "./helpers/booking-helpers.js";
 
 import {
@@ -60,6 +72,15 @@ import {
   verifyOffersPromotionsSection,
   verifyLoyaltyOffersSectionInPayment,
   verifyFNBPageBasics,
+  handleCbqBankOfferFlowNewBackend,
+  captureReservationAndBankOfferApplyNewBackend,
+  captureReservationAndBankOfferApplyViaContinueNewBackend,
+  verifyBankOfferPaymentPageNewBackend,
+  verifyBankOfferPaymentSummaryNewBackend,
+  fetchClubLoyaltySetupAndSelectSeatsNewBackend,
+  handleClubLoyaltyOfferFlowNewBackend,
+  captureReservationAndClubLoyaltyApplyNewBackend,
+  verifyClubLoyaltyPaymentPageNewBackend,
 } from "./helpers/offers-helpers.js";
 
 import {
@@ -97,37 +118,35 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
-    const bookingResult = await dynamicBooking(page, movieId);
-    await loginAndCaptureTokenBooking(page);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    let cinemaId = bookingResult.cinemaId;
-    if (!cinemaId) {
-      const match = page.url().match(/cinema\/(\d+)/);
-      if (match) cinemaId = match[1];
-      else throw new Error("Cinema ID could not be found.");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const sidePanelApi = await request.get(
-      `${BACKEND_URL}/api/booking/side-panel/cinemas/${cinemaId}/sessions/${bookingResult.sessionId}?country_id=${COUNTRY_ID}&channel=web`
-    );
-    const sidePanelApiData = await sidePanelApi.json();
-    const sidePanelData = sidePanelApiData.data;
-
-    const { selectedSeats, seatPriceMap, totalTicketPrice } = await selectSeats(
-      page,
+    const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      bookingResult.sessionId
+      sessionId
     );
+
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
+        screenIndicatorTimeout: 185000,
+      });
 
     console.log(
       "Selected seats:",
@@ -137,32 +156,33 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     );
 
     // ================== SELECT SEATS API CAPTURE ==================
-    let bookingFeeCents = 500;
-    let skipFnb = false;
-
     const selectSeatsResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
+        resp.url().includes("/api/reservations/seats") &&
         resp.request().method() === "POST"
     );
 
     await page.getByRole("button", { name: "Continue" }).click();
 
-    try {
-      const selectSeatsResponse = await selectSeatsResponsePromise;
-      const selectSeatsApiData = await selectSeatsResponse.json();
+    const selectSeatsResponse = await selectSeatsResponsePromise;
+    expect(selectSeatsResponse.ok()).toBeTruthy();
+    const selectSeatsApiData = await selectSeatsResponse.json();
 
-      bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const bookingFeeCents =
+      selectSeatsApiData?.data?.bookingFee ??
+      selectSeatsApiData?.data?.booking_fee_in_cents ??
+      0;
+    const skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const reservationId =
+      selectSeatsApiData?.data?.reservationId ??
+      selectSeatsApiData?.data?.reservation_id;
+    expect(reservationId).toBeTruthy();
 
-      console.log("📌 select-seats API:", {
-        bookingFeeCents,
-        skip_fnb: skipFnb,
-        reservationId: selectSeatsApiData?.data?.reservationId,
-      });
-    } catch (e) {
-      console.warn("Could not capture select-seats API response");
-    }
+    console.log("📌 select-seats API:", {
+      bookingFeeCents,
+      skip_fnb: skipFnb,
+      reservationId,
+    });
 
     // ================== CONDITIONAL NAVIGATION ==================
     let fbTracker = null;
@@ -171,24 +191,15 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     if (!skipFnb) {
       console.log("➡️ skip_fnb=false → Navigating to F&B page");
 
-      const [concessionsResponse, trendingResponse] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().includes("/api/booking/concessions/cinema/") &&
-            !resp.url().includes("trending")
-        ),
-        page.waitForResponse(
-          (resp) =>
-            resp.url().includes("/api/booking/concessions/cinema/") &&
-            resp.url().includes("trending")
-        ),{timeout: 15000}
-      ]);
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
+      );
 
-      concessionsData = await concessionsResponse.json();
-      // await page.waitForLoadState("networkidle");
-      // await expect(
-      //   page.getByRole("heading", { name: "Snack Time!" })
-      // ).toBeVisible();
+      const { concessionsData: loadedConcessions } =
+        await getConcessionsAndTrendingNewBackend(request, cinemaId);
+      concessionsData = loadedConcessions;
+
       await expect(page.getByText('Snack Time!')).toBeVisible();
 
       // ================== F&B SELECTION ==================
@@ -197,12 +208,11 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
 
       const { itemsWithNoModifiers } = categorizeFandBItems(concessionsData);
       console.log(`Items without modifiers: ${itemsWithNoModifiers.length}`);
+      expect(itemsWithNoModifiers.length).toBeGreaterThan(0);
 
-      if (itemsWithNoModifiers.length > 0) {
-        const selectedItem = itemsWithNoModifiers[0];
-        await addFandBItemNoModifiers(page, selectedItem, fbTracker);
-        console.log(`✓ Added F&B item: ${selectedItem.itemName}`);
-      }
+      const selectedItem = itemsWithNoModifiers[0];
+      await addFandBItemNoModifiers(page, selectedItem, fbTracker);
+      console.log(`✓ Added F&B item: ${selectedItem.itemName}`);
 
       console.log(
         `✓ F&B Selection Complete - ${
@@ -210,13 +220,56 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         } items, Total: ${CURRENCY} ${fbTracker.totalPrice.toFixed(2)}`
       );
 
+      const concessionsUpdatePromise = page.waitForResponse(
+        (resp) =>
+          resp.url().includes("/api/reservations/concessions") &&
+          resp.request().method() === "POST"
+      );
+
       await page.getByRole("button", { name: "Continue" }).click();
+
+      const concessionsUpdateResponse = await concessionsUpdatePromise;
+      expect(concessionsUpdateResponse.status()).toBe(200);
+
+      const concessionsReqPayload = concessionsUpdateResponse
+        .request()
+        .postDataJSON();
+      expect(concessionsReqPayload.reservation_id).toBe(reservationId);
+      expect(String(concessionsReqPayload.cinema_id)).toBe(String(cinemaId));
+      expect(String(concessionsReqPayload.session_id)).toBe(String(sessionId));
+      expect(concessionsReqPayload.concessions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Id: String(selectedItem.item.vista_concession_id),
+            Quantity: 1,
+            Modifiers: [],
+          }),
+        ])
+      );
+
+      const concessionsUpdateJson = await concessionsUpdateResponse.json();
+      expect(concessionsUpdateJson.success).toBe(true);
+      expect(concessionsUpdateJson.data?.concession_price_in_cents).toBe(
+        Math.round(fbTracker.totalPrice * 100)
+      );
+      expect(concessionsUpdateJson.data?.concessionItemData).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            concession_id: String(selectedItem.item.vista_concession_id),
+            quantity: 1,
+          }),
+        ])
+      );
+      console.log("✓ Reservation updated with F&B item (no modifiers)");
     } else {
       console.log("➡️ skip_fnb=true → Skipping F&B, going directly to payment");
     }
 
     // ================== PAYMENT PAGE ==================
-    await page.waitForURL((url) => url.pathname.includes("/payment"));
+    await page.waitForURL(
+      new RegExp(`/payment/${reservationId}\\?.*cinemaId=${cinemaId}.*sessionId=${sessionId}`),
+      { timeout: 25000 }
+    );
 
     const bookingFeeQAR = bookingFeeCents / 100;
     const fbTotal = fbTracker ? fbTracker.totalPrice : 0;
@@ -231,7 +284,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     });
 
     const paymentSidePanel = page
-      .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
+      .locator(".flex-col.bg-\\[\\#B3B2B340\\]")
       .first();
 
     await expect(paymentSidePanel).toBeVisible();
@@ -289,7 +342,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     ).toBeVisible();
 
     const totalRegex = new RegExp(
-      `${ESCAPED_CURRENCY}\\s*${grandTotal.toString().replace(".", "\\.?")}`,
+      `${ESCAPED_CURRENCY}\\s*${grandTotal.toFixed(2).replace(".", "\\.")}`,
       "i"
     );
     await expect(paymentSidePanel.getByText(totalRegex)).toBeVisible();
@@ -316,37 +369,35 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
-    const bookingResult = await dynamicBooking(page, movieId);
-    await loginAndCaptureTokenBooking(page);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    let cinemaId = bookingResult.cinemaId;
-    if (!cinemaId) {
-      const match = page.url().match(/cinema\/(\d+)/);
-      if (match) cinemaId = match[1];
-      else throw new Error("Cinema ID could not be found.");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const sidePanelApi = await request.get(
-      `${BACKEND_URL}/api/booking/side-panel/cinemas/${cinemaId}/sessions/${bookingResult.sessionId}?country_id=${COUNTRY_ID}&channel=web`
-    );
-    const sidePanelApiData = await sidePanelApi.json();
-    const sidePanelData = sidePanelApiData.data;
-
-    const { selectedSeats, seatPriceMap, totalTicketPrice } = await selectSeats(
-      page,
+    const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      bookingResult.sessionId
+      sessionId
     );
+
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
+        screenIndicatorTimeout: 185000,
+      });
 
     console.log(
       "Selected seats:",
@@ -366,12 +417,9 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     }
 
     // ================== SELECT SEATS API CAPTURE ==================
-    let bookingFeeCents = 500;
-    let skipFnb = false;
-
     const selectSeatsResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
+        resp.url().includes("/api/reservations/seats") &&
         resp.request().method() === "POST"
     );
 
@@ -395,21 +443,23 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       );
     }
 
-    try {
-      const selectSeatsResponse = await selectSeatsResponsePromise;
-      const selectSeatsApiData = await selectSeatsResponse.json();
+    const selectSeatsResponse = await selectSeatsResponsePromise;
+    expect(selectSeatsResponse.ok()).toBeTruthy();
+    const selectSeatsApiData = await selectSeatsResponse.json();
 
-      bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const bookingFeeCents =
+      selectSeatsApiData?.data?.bookingFee ??
+      selectSeatsApiData?.data?.booking_fee_in_cents ??
+      0;
+    const skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
 
-      console.log("📌 select-seats API:", {
-        bookingFeeCents,
-        skip_fnb: skipFnb,
-        reservationId: selectSeatsApiData?.data?.reservationId,
-      });
-    } catch (e) {
-      console.warn("Could not capture select-seats API response");
-    }
+    console.log("📌 select-seats API:", {
+      bookingFeeCents,
+      skip_fnb: skipFnb,
+      reservationId:
+        selectSeatsApiData?.data?.reservationId ??
+        selectSeatsApiData?.data?.reservation_id,
+    });
 
     // ================== EXPECT DIRECT PAYMENT ==================
     await page.waitForURL((url) => url.pathname.includes("/payment"));
@@ -420,7 +470,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
 
     // ================== PAYMENT SIDE PANEL ==================
     const paymentSidePanel = page
-      .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
+      .locator(".flex-col.bg-\\[\\#B3B2B340\\]")
       .first();
 
     await expect(paymentSidePanel).toBeVisible();
@@ -443,27 +493,21 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const bookingFeeValue = bookingFeeCents / 100;
     const totalWithBookingFee = totalTicketPrice + bookingFeeValue;
 
-    try {
-      await expect(
-        page.getByText(
-          new RegExp(
-            `Total Price.*QAR.*${totalWithBookingFee
-              .toFixed(2)
-              .replace(".", "\\.")}`
-          )
+    await expect(
+      paymentSidePanel.getByText("Total Price", { exact: true })
+    ).toBeVisible();
+    await expect(
+      paymentSidePanel.getByText(
+        new RegExp(
+          `${ESCAPED_CURRENCY}\\s*${totalWithBookingFee
+            .toFixed(2)
+            .replace(".", "\\.")}`
         )
-      ).toBeVisible();
-
-      console.log(
-        `✓ Verified total price: ${CURRENCY} ${totalWithBookingFee.toFixed(2)}`
-      );
-    } catch {
-      console.warn(
-        `Could not verify total price. Expected: ${CURRENCY} ${totalWithBookingFee.toFixed(
-          2
-        )}`
-      );
-    }
+      )
+    ).toBeVisible();
+    console.log(
+      `✓ Verified total price: ${CURRENCY} ${totalWithBookingFee.toFixed(2)}`
+    );
 
     console.log("=== Payment Page Verification Summary ===");
     console.log({
@@ -487,688 +531,145 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_03 STARTED");
 
     await page.goto(`${BASE_URL}/home`, {
       waitUntil: "domcontentloaded",
     });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    // === Use helper functions ===
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId, movieSlug } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
-
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    const bookingResult = await dynamicBookingLoyalty(page, movieId);
-    console.log("Booking completed:", bookingResult);
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
+    }
 
-    const authToken = await loginAndCaptureTokenLoyalty(page);
-
-    await page.waitForURL(/\/seat-selection\/cinema\/\d+\/session\/\d+/);
-    const seatSelectionUrl = page.url();
-    console.log("Seat Selection URL:", seatSelectionUrl);
-
-    const urlMatch = seatSelectionUrl.match(/\/cinema\/(\d+)\/session\/(\d+)/);
-    if (!urlMatch)
-      throw new Error("Could not extract cinema ID and session ID from URL");
-
-    const cinemaId = parseInt(urlMatch[1], 10);
-    const sessionId = parseInt(urlMatch[2], 10);
-    console.log(
-      "✅ Extracted from URL - Cinema ID:",
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
       cinemaId,
-      "Session ID:",
       sessionId
     );
 
-    // page.off('request', tokenListener);
-
-    const sidePanelApiData = await sidePanelVerification(
+    // 1. Fetch loyalty-ticket-types + customer-benefits (trx_type=1) & select 4 seats in eligible area
+    const loyaltySetup = await fetchClubLoyaltySetupAndSelectSeatsNewBackend(
       page,
       request,
-      sessionId,
-      cinemaId
-    );
-
-    // === SET UP USER SESSION ID CAPTURE ===
-    console.log("\n=== Setting up User Session ID Capture ===");
-
-    let capturedUserSessionId = null;
-
-    const userSessionIdPromise = new Promise(async (resolve) => {
-      const responseHandler = async (response) => {
-        if (
-          response.url().includes("/api/booking/seat-layout/cinemas/") &&
-          response.url().includes(`/sessions/${sessionId}`) &&
-          response.status() === 200
-        ) {
-          console.log("✅ Seat layout API response detected");
-          try {
-            const seatLayoutData = await response.json();
-            const userSessionId = seatLayoutData.data?.userSessionId;
-
-            if (userSessionId) {
-              if (
-                userSessionId.length > 50 ||
-                userSessionId.includes("eyJ") ||
-                userSessionId.includes("Bearer")
-              ) {
-                console.error(
-                  "❌ ERROR: Captured value appears to be a JWT token, not userSessionId"
-                );
-                console.error("Value:", userSessionId.substring(0, 50) + "...");
-                resolve(null);
-              } else {
-                console.log(
-                  `✅ Captured userSessionId from API: ${userSessionId}`
-                );
-                capturedUserSessionId = userSessionId;
-                page.off("response", responseHandler);
-                resolve(userSessionId);
-              }
-            } else {
-              console.warn(
-                "⚠️ userSessionId not found in seat-layout API response"
-              );
-              resolve(null);
-            }
-          } catch (error) {
-            console.error("Error parsing seat layout response:", error);
-            resolve(null);
-          }
-        }
-      };
-
-      page.on("response", responseHandler);
-
-      setTimeout(() => {
-        if (!capturedUserSessionId) {
-          console.warn("⚠️ Timeout waiting for seat layout API response");
-          page.off("response", responseHandler);
-          resolve(null);
-        }
-      }, 30000);
-    });
-
-    console.log("Proceeding to seat selection to trigger seat layout API...");
-
-    const layout = await getSeatLayout(page, request, sessionId, cinemaId);
-    const skipConcession = layout?.skip_concession === true;
-    console.log("skip_concession (seat-layout):", skipConcession);
-
-    console.log("Waiting for userSessionId capture...");
-    const userSessionId = await userSessionIdPromise;
-
-    if (!userSessionId) {
-      console.warn(
-        "⚠️ Could not capture userSessionId, trying fallback method..."
-      );
-      capturedUserSessionId = layout.userSessionId;
-      if (capturedUserSessionId) {
-        console.log(
-          `✅ Retrieved userSessionId from direct API call: ${capturedUserSessionId}`
-        );
-      } else {
-        console.warn("❌ userSessionId not available in any source");
+      {
+        cinemaId,
+        sessionId,
+        seatCount: 4,
+        screenIndicatorTimeout: 185000,
       }
-    }
-
-    // === Enhanced seat selection ===
-    const seatCount = 4;
-    const { clickedSeats, seatPriceMap, rowOrder } = await selectSeatsWithAreaCategory(
-      page,
-      layout,
-      seatCount
     );
 
-    const sortedSeats = sortSeats(clickedSeats, rowOrder);
-    console.log("Frontend-style Sorted Seats:", sortedSeats);
-
-    // Calculate total price and group by area
+    const { selectedSeats, seatPriceMap, totalTicketPrice } = loyaltySetup;
     const { areaGroupedSeats, totalExpectedPrice } = groupSeatsByArea(
-      clickedSeats,
+      selectedSeats,
       seatPriceMap
     );
-
-    // Verify side-panel shows selected seats
-    await verifySelectedSeatsInPanel(page, clickedSeats);
-
-    // Dynamic price verification for each area and total price
+    await verifySelectedSeatsInPanel(page, selectedSeats);
     await verifyPricesInPanel(page, areaGroupedSeats, totalExpectedPrice);
 
-    console.log("Dynamic price verification completed successfully");
-
-    const loyaltyApiData = await verifyLoyaltyOffersAPI(
-      page,
-      cinemaId,
+    // 2. Select eligible ticket loyalty benefit & validate via POST /validate-benefits (estimate-only, JWT captured)
+    const loyaltyValidation = await handleClubLoyaltyOfferFlowNewBackend(page, {
       sessionId,
-      authToken,
-      capturedUserSessionId
+      selectedSeats,
+      seatPriceMap,
+      totalTicketPrice,
+      ticketBenefits: loyaltySetup.ticketBenefits,
+      customer: loyaltySetup.customer,
+    });
+
+    // 3. Create reservation hold (POST /reservations/seats), verify match, & apply token (POST /club-loyalty/apply)
+    const applyResult = await captureReservationAndClubLoyaltyApplyNewBackend(
+      page,
+      {
+        cinemaId,
+        sessionId,
+        selectedSeats,
+        validateReqPayload: loyaltyValidation.validateReqPayload,
+        validateData: loyaltyValidation.validateData,
+        clubLoyaltyToken: loyaltyValidation.clubLoyaltyToken,
+      }
     );
 
-    // === Enhanced Loyalty Offers UI Verification ===
-    console.log("\n=== Starting Loyalty Offers Verification ===");
+    const { reservationId, skipFnb } = applyResult;
 
-    await expect(
-      page.getByRole("img", { name: "offerbg" }).nth(1)
-    ).toBeVisible();
-    await expect(page.getByText("Loyalty Offers").first()).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "View" }).nth(1)
-    ).toBeVisible();
-
-    await page.getByRole("button", { name: "View" }).nth(1).click();
-    await expect(
-      page.getByRole("heading", { name: "Loyalty Offers" })
-    ).toBeVisible();
-    console.log("✓ Loyalty Offers modal opened");
-
-    // === Dynamic loyalty offer filtering ===
-    const selectedAreaCategories = [
-      ...new Set(
-        [...seatPriceMap.values()]
-          .map((s) => s.areaCategoryCode)
-          .filter(Boolean)
-      ),
-    ]; // Filter out undefined
-    console.log("Selected area categories:", selectedAreaCategories);
-
-    // If no area categories captured, show all offers (safer fallback)
-    let expectedOffers, unexpectedOffers;
-    if (selectedAreaCategories.length === 0) {
-      console.warn("⚠️ No area categories found, showing all offers");
-      expectedOffers = loyaltyApiData.offers;
-      unexpectedOffers = [];
-    } else {
-      expectedOffers = loyaltyApiData.offers.filter((o) =>
-        selectedAreaCategories.includes(o.areaCategoryCode)
-      );
-      unexpectedOffers = loyaltyApiData.offers.filter(
-        (o) => !selectedAreaCategories.includes(o.areaCategoryCode)
-      );
-    }
-
-    console.log(
-      "Offers UI SHOULD show:",
-      expectedOffers.map((x) => x.description)
-    );
-    console.log(
-      "Offers UI SHOULD NOT show:",
-      unexpectedOffers.map((x) => x.description)
-    );
-
-    // Verify expected offers are visible
-    for (const offer of expectedOffers) {
-      await expect(page.getByText(offer.description)).toBeVisible();
-      console.log("✓ UI shows offer:", offer.description);
-    }
-
-    // Verify unexpected offers are NOT visible
-    for (const offer of unexpectedOffers) {
-      await expect(page.getByText(offer.description)).not.toBeVisible(); // ✅ Added .not
-      console.log("✓ UI hides offer:", offer.description);
-    }
-
-    // Verify offers against API data
-    if (loyaltyApiData && expectedOffers.length > 0) {
-      let actualLoyaltyDiscountCents = 0;
-      let loyaltyOfferApplied = false;
-      console.log(
-        `\nFound ${expectedOffers.length} expected loyalty offers from API`
-      );
-      console.log("Starting dynamic UI verification...\n");
-
-      for (let i = 0; i < expectedOffers.length; i++) {
-        const offer = expectedOffers[i];
-        console.log(
-          `\n--- Verifying Offer ${i + 1}/${expectedOffers.length} ---`
-        );
-        console.log("Offer Details:", {
-          description: offer.description,
-          pricePerTicket: offer.pricePerTicket,
-          availableQuantity: offer.availableQuantity,
-          ticketTypeCode: offer.ticketTypeCode,
-          isLoyaltyOnly: offer.isLoyaltyOnly,
-          loyaltyPointsCost: offer.loyaltyPointsCost,
-          thirdPartyMembership: offer.thirdPartyMembership,
-        });
-
-        try {
-          const offerContainer = page
-            .getByText(offer.description, { exact: true })
-            .first()
-            .locator(
-              "xpath=ancestor::div[.//button[normalize-space()='+'] and .//*[contains(normalize-space(), 'Per ticket:')] and .//*[contains(normalize-space(), 'Available:')]][1]"
-            );
-
-          await expect(offerContainer).toBeVisible({ timeout: 10000 });
-          await expect(
-            offerContainer.getByText(offer.description, { exact: true })
-          ).toBeVisible();
-          console.log(`✓ Description verified: "${offer.description}"`);
-
-          const priceText = `Per ticket: ${CURRENCY} ${offer.pricePerTicket.toFixed(
-            2
-          )}`;
-          await expect(offerContainer.getByText(priceText)).toBeVisible();
-          console.log(`✓ Price verified: ${priceText}`);
-
-          const availableText = `Available: ${offer.availableQuantity} ticket${
-            offer.availableQuantity > 1 ? "s" : ""
-          }`;
-          try {
-            await expect(offerContainer.getByText(availableText)).toBeVisible();
-            console.log(`✓ Availability verified: ${availableText}`);
-          } catch (error) {
-            console.warn(
-              `⚠️ Could not verify exact availability text: "${availableText}"`
-            );
-          }
-
-          await expect(
-            offerContainer.getByText(
-              new RegExp(`Amount:?\\s*${ESCAPED_CURRENCY}\\s*0\\.00`)
-            )
-          ).toBeVisible();
-          console.log(`✓ Initial amount display verified: ${CURRENCY} 0.00`);
-
-          const minusButton = offerContainer.getByRole("button", {
-            name: "-",
-          });
-          await expect(minusButton).toBeVisible();
-          console.log(
-            `✓ Minus button is visible (initially disabled at quantity 0)`
-          );
-
-          const plusButton = offerContainer.getByRole("button", {
-            name: "+",
-          });
-          await expect(plusButton).toBeVisible();
-          await expect(plusButton).toBeEnabled();
-          console.log(`✓ Plus button is visible and enabled`);
-
-          await expect(
-            offerContainer.getByText("0", { exact: true })
-          ).toBeVisible();
-          console.log(`✓ Quantity controls verified (-, 0, +) - initial state`);
-
-          if (offer.loyaltyPointsCost && offer.loyaltyPointsCost > 0) {
-            console.log(
-              `  ℹ Loyalty points required: ${offer.loyaltyPointsCost} points`
-            );
-          }
-          if (offer.thirdPartyMembership) {
-            console.log(
-              `  ℹ Third party membership: ${offer.thirdPartyMembership}`
-            );
-          }
-          if (offer.isLoyaltyOnly) {
-            console.log(`  ℹ This offer is loyalty members only`);
-          }
-
-          console.log(`✅ Offer ${i + 1} verification complete\n`);
-        } catch (error) {
-          console.error(
-            `❌ Failed to verify offer ${i + 1}: ${offer.description}`
-          );
-          console.error("Error:", error.message);
-          throw error;
-        }
-      }
-
-      // === Select and Apply FIRST offer ===
-      console.log("\n=== Starting Offer Selection and Application ===");
-      console.log("Selecting first available offer...\n");
-
-      let selectedQuantity = 1;
-      let selectedOffer = null;
-      let offerApplied = false;
-
-      const firstOffer = expectedOffers[0];
-
-      if (firstOffer && firstOffer.availableQuantity > 0) {
-        console.log(`Selecting first offer: ${firstOffer.description}`);
-
-        try {
-          const plusButton = page
-            .locator('button.px-2.py-1.text-background.rounded:has-text("+")')
-            .first();
-          console.log(`Clicking + button for first offer...`);
-          await plusButton.click();
-          // await page.waitForTimeout(500);
-
-          await expect(page.getByText("1", { exact: true }).nth(3)).toBeVisible();
-          console.log(`✓ Quantity updated to 1`);
-
-          const minusButton = page
-            .locator('button.px-2.py-1.text-background.rounded:has-text("-")')
-            .first();
-          await expect(minusButton).toBeEnabled();
-          console.log(`✓ Minus button enabled`);
-
-          selectedOffer = firstOffer;
-
-          const expectedAmount = firstOffer.pricePerTicket * selectedQuantity;
-          const amountText = `Amount: ${CURRENCY} ${expectedAmount.toFixed(2)}`;
-
-          try {
-            const offerSection = page
-              .locator(`text="${firstOffer.description}"`)
-              .locator("xpath=ancestor::div[1]");
-            await expect(
-              offerSection.locator(`text=${amountText}`)
-            ).toBeVisible();
-            console.log(`✓ Amount calculation verified: ${amountText}`);
-          } catch (error) {
-            console.warn(`Trying alternative amount verification...`);
-            const amountRegex = new RegExp(
-              `Amount:\\s*${ESCAPED_CURRENCY}\\s*${expectedAmount.toFixed(2)}`
-            );
-            await expect(
-              page.locator(`text=${amountRegex}`).first()
-            ).toBeVisible();
-            console.log(`✓ Amount verified using regex pattern`);
-          }
-
-          console.log(`\n✅ Successfully selected first offer:`);
-          console.log(`   - Description: ${firstOffer.description}`);
-          console.log(`   - Quantity: ${selectedQuantity}`);
-          console.log(
-            `   - Unit Price: ${CURRENCY} ${firstOffer.pricePerTicket.toFixed(2)}`
-          );
-          console.log(`   - Total Amount: ${CURRENCY} ${expectedAmount.toFixed(2)}`);
-
-          console.log("\n=== Applying Selected Offer ===");
-
-          const applyButton = page.getByRole("button", { name: "Apply" });
-          await expect(applyButton).toBeVisible();
-          await expect(applyButton).toBeEnabled();
-          console.log("✓ Apply Offer button is visible and enabled");
-
-          await applyButton.click();
-          await page.waitForTimeout(2000);
-          console.log("✅ Clicked Apply (removed toast verification)");
-          offerApplied = true;
-          loyaltyOfferApplied = true;
-
-          // Click the close button of the popup to return to the seat layout page for sidepanel verification
-          console.log("Closing Loyalty Offers popup...");
-          const closeBtn = page.getByRole("button", { name: "Close" })
-            .or(page.getByRole("button", { name: "x", exact: true }))
-            .or(page.locator("div[role='dialog'] button").first())
-            .or(page.locator("button").filter({ hasText: /^x$/i }))
-            .first();
-          await closeBtn.click().catch(async () => {
-            // Fallback: click outside the popup (backdrop)
-            await page.locator("body").click({ position: { x: 10, y: 10 } });
-          });
-          await page.waitForTimeout(1000);
-        } catch (error) {
-          console.warn(`Could not select or apply first offer`);
-          console.warn("Error:", error.message);
-        }
-      } else {
-        console.log("First offer has no quantity available");
-      }
-
-      console.log("\n=== Dynamic Price Distribution Verification ===");
-
-      const ticketLine = page.getByText(/Ticket/i).first();
-      await expect(ticketLine).toBeVisible();
-
-      const ticketAmountElement = ticketLine.locator(
-        "xpath=following-sibling::*[1]"
-      );
-      const ticketAmountText = await ticketAmountElement.innerText();
-      console.log("Ticket Amount UI:", ticketAmountText);
-      expect(ticketAmountText).toMatch(
-        new RegExp(`\\+?\\s*${ESCAPED_CURRENCY}\\s*\\d+(\\.\\d+)?`)
+    // 4. Skip F&B without adding concessions or calling concession loyalty APIs
+    if (!skipFnb) {
+      console.log("skip_fnb=false -> Navigated to F&B (skipping without adding items)");
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
       );
 
-      let loyaltyExists = true;
-      try {
-        const loyaltyLine = page.getByText(/Loyalty Discount/i).first();
-        await expect(loyaltyLine).toBeVisible();
-
-        const loyaltyAmountElement = loyaltyLine.locator(
-          "xpath=following-sibling::*[1]"
-        );
-        const loyaltyAmountText = await loyaltyAmountElement.innerText();
-        console.log("Loyalty Discount UI:", loyaltyAmountText);
-        expect(loyaltyAmountText).toMatch(
-          new RegExp(`-\\s*${ESCAPED_CURRENCY}\\s*\\d+(\\.\\d+)?`)
-        );
-      } catch (err) {
-        loyaltyExists = false;
-        console.log(
-          "No Loyalty Discount line found — correct for price-replacement loyalty offers"
-        );
-      }
-
-      const totalLine = page.getByText(/Total Price/i).first();
-      await expect(totalLine).toBeVisible();
-
-      const totalAmountElement = totalLine.locator(
-        "xpath=following-sibling::*[1]"
-      );
-      const totalAmountText = await totalAmountElement.innerText();
-      console.log("Total Amount UI:", totalAmountText);
-      expect(totalAmountText).toMatch(
-        new RegExp(`${ESCAPED_CURRENCY}\\s*\\d+(\\.\\d+)?`)
+      await verifyFNBPageBasics(
+        page,
+        sidePanelData,
+        movie,
+        cinemaId,
+        reservationId
       );
 
-      console.log("\n✓ Dynamic price verification completed successfully\n");
-
-      // === Proceed to Payment ===
-      console.log("\n=== Proceeding After Seat Selection ===");
-
-      const continueBtn = page.getByRole("button", {
-        name: /^Continue$/i,
+      const skipAndContinueBtn = page.getByRole("button", {
+        name: "Skip and Continue",
       });
-
-      const selectSeatsPredicate = (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
-        resp.request().method() === "POST";
-      const applyLoyaltyPredicate = (resp) =>
-        resp.url().includes("/api/booking/offers/grouped-loyalty/apply") &&
-        resp.request().method() === "POST" &&
-        resp.status() === 200;
-
-      const [selectSeatsResponse, applyLoyaltyResponse] = await Promise.all([
-        page.waitForResponse(selectSeatsPredicate),
-        offerApplied
-          ? page.waitForResponse(applyLoyaltyPredicate)
-          : Promise.resolve(null),
-        continueBtn.click(),
-      ]);
-
-      const selectSeatsApiData = await selectSeatsResponse.json();
-      let bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      let reservationId = selectSeatsApiData?.data?.reservationId ?? null;
-      const bookingFeeQAR = bookingFeeCents / 100;
-
-      if (offerApplied && applyLoyaltyResponse) {
-        try {
-          const applyData = await applyLoyaltyResponse.json();
-          actualLoyaltyDiscountCents =
-            applyData?.data?.discount_amount_in_cents ?? 0;
-          console.log(
-            "✓ Loyalty discount from API (after Continue):",
-            actualLoyaltyDiscountCents / 100,
-            CURRENCY
-          );
-        } catch {
-          console.warn("Could not parse apply loyalty offer response");
-        }
-      }
-
-      console.log("📌 Reservation ID:", reservationId);
-      console.log("skip_concession (redirect):", skipConcession);
-      console.log("💰 Booking Fee:", bookingFeeCents / 100, CURRENCY);
-
-      if (skipConcession) {
-        await page.waitForURL(/\/payment/);
+      if (await skipAndContinueBtn.isVisible().catch(() => false)) {
+        await skipAndContinueBtn.click();
+        console.log("Clicked: Skip and Continue");
       } else {
-        await page.waitForURL(/\/fnb/);
-        const continueFromFnb = page.getByRole('button', { name: 'Skip and Continue' });
-        await expect(continueFromFnb).toBeVisible();
-        await continueFromFnb.click();
-        await page.waitForURL(/\/payment/);
+        await page.getByRole("button", { name: "Continue" }).click();
+        console.log("Clicked: Continue from F&B");
       }
-
-      // === Verify payment page ===
-      console.log("\n=== Verifying Payment Page ===");
-
-      await expect(page).toHaveURL(/\/payment/);
-      // await page.waitForLoadState("networkidle");
-      await expect(
-        page.getByRole("heading", {
-          name: /Payment Options|Gift Card & Vouchers/i,
-        })
-      ).toBeVisible();
-
-      const paymentSidePanel = page
-        .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
-        .first();
-      await expect(paymentSidePanel).toBeVisible();
-      await expect(paymentSidePanel.getByText("Booking Details")).toBeVisible();
-      await expect(
-        paymentSidePanel.getByRole("img", { name: "banner" })
-      ).toBeVisible();
-      await expect(
-        paymentSidePanel.getByText(sidePanelApiData.movie.movie_name)
-      ).toBeVisible();
-      await expect(
-        paymentSidePanel.locator("span", {
-          hasText: sidePanelApiData.show_time,
-        })
-      ).toBeVisible();
-
-      console.log("✓ Payment page loaded successfully");
-
-      // === Calculate final prices ===
-      console.log("\n=== Calculating Final Prices ===");
-
-      const loyaltyDiscountAmount = actualLoyaltyDiscountCents / 100;
-      const finalTicketPrice = totalExpectedPrice - loyaltyDiscountAmount;
-      const bookingFeeValue = bookingFeeCents / 100;
-      const totalWithBookingFee = finalTicketPrice + bookingFeeValue;
-
-      console.log("Price Breakdown:");
-      console.log("   - Original Ticket Price:", totalExpectedPrice, CURRENCY);
-      console.log("   - Loyalty Discount:", loyaltyDiscountAmount, CURRENCY);
-      console.log("   - Final Ticket Price:", finalTicketPrice, CURRENCY);
-      console.log("   - Booking Fee:", bookingFeeValue, CURRENCY);
-      console.log("   - Total Price:", totalWithBookingFee, CURRENCY);
-
-      // === Verify seats in payment page ===
-      console.log("\n=== Verifying Seats in Payment Page ===");
-
-      for (const seat of clickedSeats) {
-        await expect(page.getByText(seat).first()).toBeVisible();
-        console.log(`✓ Seat ${seat} visible in payment page`);
-      }
-
-      // === Verify ticket prices ===
-      console.log("\n=== Verifying Ticket Prices in Payment Page ===");
-
-      for (const [areaName, areaInfo] of areaGroupedSeats) {
-        const ticketPriceText = `${CURRENCY} ${areaInfo.unitPrice.toFixed(2)} x ${
-          areaInfo.count
-        }`;
-
-        try {
-          await expect(page.getByText(ticketPriceText)).toBeVisible();
-          console.log(
-            `✓ Verified ticket price for ${areaName}: ${ticketPriceText}`
-          );
-        } catch {
-          const priceRegex = new RegExp(
-            `${ESCAPED_CURRENCY}\\s*${areaInfo.unitPrice
-              .toFixed(2)
-              .replace(".", "\\.")}\\s*x\\s*${areaInfo.count}`
-          );
-          try {
-            await expect(page.locator("body")).toContainText(priceRegex);
-            console.log(`✓ Verified ticket price (regex) for ${areaName}`);
-          } catch {
-            console.warn(`Could not verify ticket price: ${ticketPriceText}`);
-          }
-        }
-      }
-
-      // === Verify payment details ===
-      console.log("\n=== Verifying Payment Details in Side Panel ===");
-      await verifyLoyaltyPaymentDetails(
-        page,
-        totalExpectedPrice,
-        loyaltyOfferApplied,
-        loyaltyDiscountAmount,
-        bookingFeeQAR,
-        totalWithBookingFee
-      );
-
-      // === Verify loyalty offers section ===
-      console.log("\n=== Verifying Loyalty Offers Section in Payment Page ===");
-      await verifyLoyaltyOffersSectionInPayment(
-        page,
-        loyaltyOfferApplied,
-        selectedOffer
-      );
-
-      await completePayment(page);
-
-      if (!offerApplied) {
-        console.warn("\n⚠️  Could not apply any loyalty offer");
-        console.warn("Possible reasons:");
-        console.warn("  - First offer may have 0 quantity available");
-        console.warn("  - UI elements may not be accessible");
-        console.warn("  - Apply button may not be enabled");
-        console.warn("\nContinuing without loyalty offer...\n");
-      } else {
-        console.log("\n=== Loyalty Offers Application Summary ===");
-        console.log(`Total offers available: ${loyaltyApiData.offers.length}`);
-        console.log(`Offer applied: ${selectedOffer.description}`);
-        console.log(`Applied quantity: ${selectedQuantity}`);
-        console.log(
-          `Applied amount: ${CURRENCY} ${(
-            selectedOffer.pricePerTicket * selectedQuantity
-          ).toFixed(2)}`
-        );
-
-        if (loyaltyApiData.memberData?.LoyaltyMember) {
-          const member = loyaltyApiData.memberData.LoyaltyMember;
-          console.log(`\nMember Details:`);
-          console.log(`  - Name: ${member.FullName}`);
-          console.log(`  - Tier: ${member.MemberLevelName}`);
-          console.log(`  - Card: ${member.CardNumber}`);
-
-          const tierPoints = member.BalanceList?.find(
-            (b) => b.Name === "Tier Points"
-          );
-          const spendPoints = member.BalanceList?.find(
-            (b) => b.Name === "Spend Points"
-          );
-
-          if (tierPoints)
-            console.log(`  - Tier Points: ${tierPoints.PointsRemaining}`);
-          if (spendPoints)
-            console.log(`  - Spend Points: ${spendPoints.PointsRemaining}`);
-        }
-
-        console.log("\n✅ Loyalty offer applied successfully!\n");
-      }
-
-      console.log(
-        "✅ Test completed successfully up to loyalty offers section"
-      );
+    } else {
+      console.log("skip_fnb=true -> Proceeding directly to Payment");
     }
+
+    // 5. Verify Payment page, GET /reservations/{id}/payable & safe Credit Card fill (NO Pay click)
+    const paymentSummary = await verifyClubLoyaltyPaymentPageNewBackend(
+      page,
+      request,
+      {
+        reservationId,
+        cinemaId,
+        sessionId,
+        sidePanelData,
+        selectedSeats,
+        totalTicketPrice,
+        selectedBenefit: loyaltyValidation.selectedBenefit,
+        validateData: loyaltyValidation.validateData,
+        applyResult,
+      }
+    );
+
+    console.log("=== Club Loyalty Application Summary ===");
+    console.log({
+      movie: sidePanelData.movie.movie_name,
+      seats: selectedSeats.join(", "),
+      reservationId,
+      benefitRefId: loyaltyValidation.selectedBenefit.benefit_ref_id,
+      benefitLabel: loyaltyValidation.selectedBenefit.label,
+      quantity: loyaltyValidation.selectedQuantity,
+      ticketTotalQAR: totalTicketPrice,
+      loyaltyDiscountQAR: paymentSummary.loyaltyDiscountQAR,
+      bookingFeeQAR: paymentSummary.bookingFeeQAR,
+      payableQAR: paymentSummary.expectedPayableQAR,
+      tier: loyaltySetup.customer?.tier_name,
+    });
+    console.log("✅ TC_03 COMPLETED (stopped safely before Pay/Confirm Booking)");
   });
 
   // ============================================================================
@@ -1179,61 +680,83 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_04 STARTED");
 
-    const testData = await setupTest(page, request);
+    await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
+    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    // Bank offers flow
-    await handleBankOffersFlow(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
-      testData.bookingResult.sessionId,
-      testData.cinemaId
+      selectedMovie
     );
+    console.log("Movie data fetched:", movie.movie_title);
 
-    // Navigate to payment page
-    const { selectSeatsResponsePromise, offersApplyPromise } =
-      setupPaymentInterceptors(page);
-    const skipToPaymentBtn = page.getByRole("button", {
-      name: skipToPaymentButtonName,
-    });
-    let clickedSkipToPayment = false;
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    if (await skipToPaymentBtn.isVisible()) {
-      await skipToPaymentBtn.click();
-      clickedSkipToPayment = true;
-      console.log(`➡️ Clicked: Skip to Payment ${CURRENCY}`);
-    } else {
-      await page.getByRole("button", { name: "Continue" }).click();
-      console.log("➡️ Clicked: Continue");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const {
-      bookingFeeCents,
-      actualDiscountCents,
-      offerApplied,
-      reservationId,
-      skipFnb,
-    } = await captureBookingFeeAndDiscount(
-      selectSeatsResponsePromise,
-      offersApplyPromise
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
+      cinemaId,
+      sessionId
     );
 
-    console.log("Reservation ID:", reservationId);
-    console.log("skip_fnb:", skipFnb);
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsSameAreaNewBackend(page, request, cinemaId, sessionId, {
+        seatCount: 4,
+        screenIndicatorTimeout: 185000,
+      });
 
-    if (clickedSkipToPayment || skipFnb) {
-      console.log("Direct Payment route");
-      await page.waitForURL(/\/payment/);
-    } else {
+    const { areaGroupedSeats, totalExpectedPrice } = groupSeatsByArea(
+      selectedSeats,
+      seatPriceMap
+    );
+    await verifySelectedSeatsInPanel(page, selectedSeats);
+    await verifyPricesInPanel(page, areaGroupedSeats, totalExpectedPrice);
+
+    // CBQ Bank Offer (ID 1) listing, Dibsy tokenization & v3 /offers/validate
+    const bankOfferValidation = await handleCbqBankOfferFlowNewBackend(
+      page,
+      request,
+      {
+        cinemaId,
+        sessionId,
+        offerGroupId: 1,
+      }
+    );
+
+    // Reservation creation (POST /reservations/seats) & auto-applied Bank Offer (POST /offers/apply)
+    const applyResult = await captureReservationAndBankOfferApplyNewBackend(
+      page,
+      {
+        expectedOfferId:
+          bankOfferValidation.offerValidationData.data.applicableOffer.id,
+        skipToPaymentButtonName,
+      }
+    );
+
+    if (!applyResult.clickedSkipToPayment && !applyResult.skipFnb) {
       console.log("skip_fnb=false -> Navigated to F&B");
-      await page.waitForURL(/\/fnb/);
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${applyResult.reservationId}`),
+        { timeout: 20000 }
+      );
 
       await verifyFNBPageBasics(
         page,
-        testData.sidePanelApiData,
-        testData.movie,
-        testData.cinemaId,
-        reservationId
+        sidePanelData,
+        movie,
+        cinemaId,
+        applyResult.reservationId
       );
 
       const skipAndContinueBtn = page.getByRole("button", {
@@ -1247,59 +770,39 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         await page.getByRole("button", { name: "Continue" }).click();
         console.log("Clicked: Continue from F&B");
       }
-
-      await page.waitForURL(/\/payment/);
     }
 
-    // Verify payment page
-    await verifyPaymentPageBasics(page, testData.sidePanelApiData);
-
-    const offerData = await getOfferDataFromStorage(page);
-    const {
-      isOfferApplied,
-      offerDiscountAmount,
-      finalTicketPrice,
-      updatedSeatData,
-    } = calculateFinalPrices(
-      testData.totalExpectedPrice,
-      offerData,
-      offerApplied,
-      actualDiscountCents
-    );
-
-    await verifySeatsInPaymentPage(
+    // Payment page verification, GET /reservations/{id}/payable & safe payment form fill (NO Pay click)
+    const paymentSummary = await verifyBankOfferPaymentPageNewBackend(
       page,
-      isOfferApplied,
-      updatedSeatData,
-      testData.clickedSeats
+      request,
+      {
+        reservationId: applyResult.reservationId,
+        cinemaId,
+        sessionId,
+        sidePanelData,
+        selectedSeats,
+        totalTicketPrice,
+        offerValidationData: bankOfferValidation.offerValidationData,
+        applyResult,
+        cardBin: bankOfferValidation.cardBin,
+        cardLast4: bankOfferValidation.cardLast4,
+      }
     );
 
-    console.log("🔍 DEBUG before verifyTicketPricesInPayment:");
-    console.log("isOfferApplied:", isOfferApplied);
-    console.log("updatedSeatData:", JSON.stringify(updatedSeatData, null, 2));
-    console.log(
-      "areaGroupedSeats:",
-      Array.from(testData.areaGroupedSeats.entries())
-    );
-
-    await verifyTicketPricesInPayment(page, isOfferApplied, updatedSeatData);
-
-    const bookingFeeValue = bookingFeeCents / 100;
-    const totalWithBookingFee = finalTicketPrice + bookingFeeValue;
-
-    await verifyPaymentDetails(
-      page,
-      testData.totalExpectedPrice,
-      isOfferApplied,
-      offerDiscountAmount,
-      bookingFeeValue,
-      totalWithBookingFee
-    );
-
-    await verifyOffersPromotionsSection(page, isOfferApplied, offerData);
-    await verifyCreditCardOption(page);
-    await verifyAutoFilledCardNumber(page);
-    await fillPaymentDetails(page);
+    console.log({
+      movie: sidePanelData.movie.movie_name,
+      seats: selectedSeats.join(", "),
+      reservationId: applyResult.reservationId,
+      maskedCard: bankOfferValidation.maskedCard,
+      ticketTotalQAR: totalTicketPrice,
+      bankDiscountQAR: paymentSummary.bankDiscountQAR,
+      bookingFeeQAR: paymentSummary.bookingFeeQAR,
+      payableQAR: paymentSummary.expectedPayableQAR,
+      showWallet: paymentSummary.isWalletAllowed,
+      showGiftcard: paymentSummary.isGiftCardAllowed,
+    });
+    console.log("✅ TC_04 COMPLETED (stopped safely before Pay/Confirm Booking)");
   });
 
   // ============================================================================
@@ -1310,153 +813,121 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_05 STARTED");
 
-    const testData = await setupTest(page, request);
+    await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
+    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    // Bank offers flow
-    await handleBankOffersFlow(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
-      testData.bookingResult.sessionId,
-      testData.cinemaId
+      selectedMovie
     );
+    console.log("Movie data fetched:", movie.movie_title);
 
-    // Navigate to payment page
-    const { selectSeatsResponsePromise, offersApplyPromise } =
-      setupPaymentInterceptors(page);
-    const skipToPaymentBtn = page.getByRole("button", {
-      name: skipToPaymentButtonName,
-    });
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    if (await skipToPaymentBtn.isVisible()) {
-      await skipToPaymentBtn.click();
-      console.log(`➡️ Clicked: Skip to Payment ${CURRENCY}`);
-    } else {
-      await page.getByRole("button", { name: "Continue" }).click();
-      console.log("➡️ Clicked: Continue");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const {
-      bookingFeeCents,
-      actualDiscountCents,
-      offerApplied,
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
+      cinemaId,
+      sessionId
+    );
+
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsSameAreaNewBackend(page, request, cinemaId, sessionId, {
+        seatCount: 4,
+        screenIndicatorTimeout: 185000,
+      });
+
+    const { areaGroupedSeats, totalExpectedPrice } = groupSeatsByArea(
+      selectedSeats,
+      seatPriceMap
+    );
+    await verifySelectedSeatsInPanel(page, selectedSeats);
+    await verifyPricesInPanel(page, areaGroupedSeats, totalExpectedPrice);
+
+    // CBQ Bank Offer (ID 1) listing, Dibsy tokenization & v3 /offers/validate
+    const bankOfferValidation = await handleCbqBankOfferFlowNewBackend(
+      page,
+      request,
+      {
+        cinemaId,
+        sessionId,
+        offerGroupId: 1,
+      }
+    );
+
+    // Skip to Payment (or Continue when skip_fnb=true) -> POST /reservations/seats & POST /offers/apply
+    const applyResult = await captureReservationAndBankOfferApplyNewBackend(
+      page,
+      {
+        expectedOfferId:
+          bankOfferValidation.offerValidationData.data.applicableOffer.id,
+        skipToPaymentButtonName,
+      }
+    );
+    const reservationId = applyResult.reservationId;
+
+    // Verify Payment Page summary against GET /reservations/{id}/payable (no payment fill/submit)
+    await verifyBankOfferPaymentSummaryNewBackend(page, request, {
       reservationId,
-      skipFnb,
-    } = await captureBookingFeeAndDiscount(
-      selectSeatsResponsePromise,
-      offersApplyPromise
-    );
+      cinemaId,
+      sessionId,
+      sidePanelData,
+      selectedSeats,
+      totalTicketPrice,
+      offerValidationData: bankOfferValidation.offerValidationData,
+      applyResult,
+    });
 
-    // Verify payment page
-    await verifyPaymentPageBasics(page, testData.sidePanelApiData);
-
-    const offerData = await getOfferDataFromStorage(page);
-    const {
-      isOfferApplied,
-      offerDiscountAmount,
-      finalTicketPrice,
-      updatedSeatData,
-    } = calculateFinalPrices(
-      testData.totalExpectedPrice,
-      offerData,
-      offerApplied,
-      actualDiscountCents
-    );
-
-    await verifySeatsInPaymentPage(
-      page,
-      isOfferApplied,
-      updatedSeatData,
-      testData.clickedSeats
-    );
-
-    console.log("🔍 DEBUG before verifyTicketPricesInPayment:");
-    console.log("isOfferApplied:", isOfferApplied);
-    console.log("updatedSeatData:", JSON.stringify(updatedSeatData, null, 2));
-
-    await verifyTicketPricesInPayment(page, isOfferApplied, updatedSeatData);
-
-    const bookingFeeValue = bookingFeeCents / 100;
-    const totalWithBookingFee = finalTicketPrice + bookingFeeValue;
-
-    await verifyPaymentDetails(
-      page,
-      testData.totalExpectedPrice,
-      isOfferApplied,
-      offerDiscountAmount,
-      bookingFeeValue,
-      totalWithBookingFee
-    );
-
-    await verifyOffersPromotionsSection(page, isOfferApplied, offerData);
-
-    // Setup cancel transaction interceptor BEFORE clicking back button
+    // Setup cancel reservation interceptor BEFORE clicking back button
     const cancelTransactionPromise = page.waitForResponse(
-      (response) => {
-        const url = response.url();
-        const method = response.request().method();
-        const matchesEndpoint =
-          url.includes("/api/booking/cancel-transaction/") &&
-          method === "DELETE";
-
-        if (matchesEndpoint && reservationId) {
-          const urlContainsReservationId = url.includes(reservationId);
-          if (urlContainsReservationId) {
-            console.log(
-              `✅ Cancel transaction called with correct reservation ID: ${reservationId}`
-            );
-          }
-          return urlContainsReservationId;
-        }
-
-        return matchesEndpoint && url.includes(reservationId);
-      },
+      (response) =>
+        response.request().method() === "DELETE" &&
+        response.url().includes(`/api/reservations/${reservationId}/cancel`),
+      { timeout: 20000 }
     );
 
     // Click back arrow button
     await page.locator(".rounded-full.hover\\:cursor-pointer").click();
 
-    // Wait for the cancel transaction response
-    console.log("⏳ Waiting for cancel transaction API...");
+    // Wait for the cancel reservation response
+    console.log("⏳ Waiting for cancel reservation API...");
     const cancelTransactionResponse = await cancelTransactionPromise;
-
-    // Verify the API response
     const cancelResponseData = await cancelTransactionResponse.json();
 
     console.log(
-      "📝 Cancel Transaction API Response:",
+      "📝 Cancel Reservation API Response:",
       JSON.stringify(cancelResponseData, null, 2)
     );
 
-    // Verify response structure
     expect(cancelTransactionResponse.status()).toBe(200);
-    expect(cancelResponseData).toMatchObject({
-      statusCode: 200,
-      success: true,
-      type: "OK",
-      message: "Transaction successfully canceled.",
-      data: null,
-    });
-
-    // Verify the URL contains the correct reservation ID
-    const cancelUrl = cancelTransactionResponse.url();
-    expect(cancelUrl).toContain(reservationId);
-    console.log(
-      `✅ Verified cancel transaction for reservation: ${reservationId}`
-    );
-    console.log(
-      "✅ Transaction successfully canceled and redirected back to seat selection"
+    expect(cancelResponseData?.success).toBe(true);
+    expect(cancelTransactionResponse.url()).toContain(
+      `/api/reservations/${reservationId}/cancel`
     );
 
-    // Wait for navigation back to seat selection page
-    // await page.waitForLoadState("networkidle");
+    console.log(
+      `✅ Verified cancel reservation for reservation: ${reservationId}`
+    );
 
     // Verify we're back on seat selection page
     const seatSelectionUrlPattern = new RegExp(
-      `/seat-selection/cinema/${testData.cinemaId}/session/${testData.bookingResult.sessionId}`
+      `/seat-selection/cinema/${cinemaId}/session/${sessionId}`
     );
-    await expect(page).toHaveURL(seatSelectionUrlPattern);
+    await expect(page).toHaveURL(seatSelectionUrlPattern, { timeout: 20000 });
     console.log("✅ Successfully navigated back to seat selection page");
+    console.log("✅ TC_05 COMPLETED");
   });
 
   // ============================================================================
@@ -1467,45 +938,72 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_06 STARTED");
 
-    const testData = await setupTest(page, request);
+    await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
+    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    // ===============================
-    // BANK OFFER FLOW
-    // ===============================
-    await handleBankOffersFlow(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
-      testData.bookingResult.sessionId,
-      testData.cinemaId
+      selectedMovie
+    );
+    console.log("Movie data fetched:", movie.movie_title);
+
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
+
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
+    }
+
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
+      cinemaId,
+      sessionId
+    );
+
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsSameAreaNewBackend(page, request, cinemaId, sessionId, {
+        seatCount: 4,
+        screenIndicatorTimeout: 185000,
+      });
+
+    const { areaGroupedSeats, totalExpectedPrice } = groupSeatsByArea(
+      selectedSeats,
+      seatPriceMap
+    );
+    await verifySelectedSeatsInPanel(page, selectedSeats);
+    await verifyPricesInPanel(page, areaGroupedSeats, totalExpectedPrice);
+
+    // ===============================
+    // BANK OFFER FLOW (NEW BACKEND v3)
+    // ===============================
+    const bankOfferValidation = await handleCbqBankOfferFlowNewBackend(
+      page,
+      request,
+      {
+        cinemaId,
+        sessionId,
+        offerGroupId: 1,
+      }
     );
 
     // ===============================
-    // SETUP INTERCEPTORS
+    // CLICK CONTINUE & CAPTURE RESERVATION + OFFER APPLY
     // ===============================
-    const { selectSeatsResponsePromise, offersApplyPromise } =
-      setupPaymentInterceptors(page);
+    const applyResult =
+      await captureReservationAndBankOfferApplyViaContinueNewBackend(page, {
+        expectedOfferId:
+          bankOfferValidation.offerValidationData.data.applicableOffer.id,
+      });
 
-    // ===============================
-    // CLICK CONTINUE TO NAVIGATE THROUGH F&B
-    // ===============================
-    await page.getByRole("button", { name: "Continue" }).click();
-    console.log("➡️ Clicked: Continue");
-
-    // ===============================
-    // CAPTURE SELECT-SEATS RESPONSE
-    // ===============================
-    const {
-      bookingFeeCents,
-      actualDiscountCents,
-      offerApplied,
-      reservationId,
-      skipFnb,
-    } = await captureBookingFeeAndDiscount(
-      selectSeatsResponsePromise,
-      offersApplyPromise
-    );
-
+    const { reservationId, skipFnb } = applyResult;
     console.log("💾 Reservation ID:", reservationId);
     console.log("🍿 skip_fnb:", skipFnb);
 
@@ -1514,16 +1012,22 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     // ===============================
     if (skipFnb) {
       console.log("🚀 skip_fnb=true → Direct Payment");
-      await page.waitForURL(/\/payment/);
+      await page.waitForURL(
+        new RegExp(`/payment/${escapeRegExp(reservationId)}`),
+        { timeout: 25000 }
+      );
     } else {
       console.log("🍿 skip_fnb=false → Navigated to F&B");
-      await page.waitForURL(/\/fnb/);
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
+      );
 
       await verifyFNBPageBasics(
         page,
-        testData.sidePanelApiData,
-        testData.movie,
-        testData.cinemaId,
+        sidePanelData,
+        movie,
+        cinemaId,
         reservationId
       );
 
@@ -1538,77 +1042,47 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         await page.getByRole("button", { name: "Continue" }).click();
         console.log("➡️ Clicked: Continue from F&B");
       }
-
-      await page.waitForURL(/\/payment/);
     }
 
     // ===============================
-    // PAYMENT PAGE VERIFICATION
+    // PAYMENT PAGE VERIFICATION (NO PAYMENT SUBMISSION)
     // ===============================
-    await verifyPaymentPageBasics(page, testData.sidePanelApiData);
-
-    const offerData = await getOfferDataFromStorage(page);
-
-    const {
-      isOfferApplied,
-      offerDiscountAmount,
-      finalTicketPrice,
-      updatedSeatData,
-    } = calculateFinalPrices(
-      testData.totalExpectedPrice,
-      offerData,
-      offerApplied,
-      actualDiscountCents
-    );
-
-    await verifySeatsInPaymentPage(
-      page,
-      isOfferApplied,
-      updatedSeatData,
-      testData.clickedSeats
-    );
-
-    await verifyTicketPricesInPayment(page, isOfferApplied, updatedSeatData);
-
-    const bookingFeeValue = bookingFeeCents / 100;
-    const totalWithoutFB = finalTicketPrice + bookingFeeValue;
-
-    await verifyPaymentDetails(
-      page,
-      testData.totalExpectedPrice,
-      isOfferApplied,
-      offerDiscountAmount,
-      bookingFeeValue,
-      totalWithoutFB
-    );
-
-    await verifyOffersPromotionsSection(page, isOfferApplied, offerData);
+    await verifyBankOfferPaymentSummaryNewBackend(page, request, {
+      reservationId,
+      cinemaId,
+      sessionId,
+      sidePanelData,
+      selectedSeats,
+      totalTicketPrice,
+      offerValidationData: bankOfferValidation.offerValidationData,
+      applyResult,
+    });
 
     // ===============================
     // BACK NAVIGATION FROM PAYMENT
     // ===============================
     console.log("🔙 Navigating back from Payment page");
 
-    // Offer removal is expected only when the flow returns through F&B.
-    const waitForCancelTransaction = () =>
+    const waitForCancelReservation = () =>
       page.waitForResponse(
         (response) =>
           response.request().method() === "DELETE" &&
-          response.url().includes("/api/booking/cancel-transaction/") &&
-          response.url().includes(reservationId),
-        { timeout: 15000 }
+          response.url().includes(`/api/reservations/${reservationId}/cancel`),
+        { timeout: 20000 }
       );
 
+    // Offer removal is expected only when returning through F&B.
     const offerRemovePromise = !skipFnb
       ? page.waitForResponse(
           (res) =>
-            res.url().includes("/api/booking/offers/remove") &&
-            res.status() === 200,
-          { timeout: 15000 }
+            res.request().method() === "POST" &&
+            res.url().includes("/api/offers/remove"),
+          { timeout: 20000 }
         )
       : null;
+
     let cancelTransactionPromise = skipFnb
-      ? waitForCancelTransaction()
+      ? waitForCancelReservation()
       : null;
 
     // Back button from Payment
@@ -1619,74 +1093,94 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     // ===============================
     if (!skipFnb) {
       const offerRemoveResponse = await offerRemovePromise;
-      const offerRemovalData = await offerRemoveResponse.json();
+      expect(offerRemoveResponse.status()).toBe(200);
+      expect(offerRemoveResponse.request().postDataJSON()?.reservation_id).toBe(
+        reservationId
+      );
 
-      expect(offerRemovalData.success).toBe(true);
-      expect(offerRemovalData.statusCode).toBe(200);
-      expect(offerRemovalData.message).toBe("Offer removed successfully");
-      expect(offerRemovalData.data.discount_amount_in_cents).toBe(0);
+      const offerRemovalData = await offerRemoveResponse.json();
+      console.log(
+        "📝 Offer Remove API Response:",
+        JSON.stringify(offerRemovalData, null, 2)
+      );
+
+      expect(offerRemovalData?.success).toBe(true);
+      if (offerRemovalData?.data?.total_discount !== undefined) {
+        expect(Number(offerRemovalData.data.total_discount)).toBe(0);
+      }
+      if (offerRemovalData?.data?.discount_amount_in_cents !== undefined) {
+        expect(Number(offerRemovalData.data.discount_amount_in_cents)).toBe(0);
+      }
 
       console.log("✅ Offer removal API verified");
 
-      // Handle popup if shown
-      const offerRemovedPopup = page.locator(
-        ".bg-background.dark\\:bg-\\[\\#000000\\]\\/10"
-      );
+      // Handle Offer Removed popup if shown
+      const offerRemovedHeading = page.getByRole("heading", {
+        name: "Offer Removed",
+      });
+      const isOfferRemovedPopupVisible = await offerRemovedHeading
+        .waitFor({ state: "visible", timeout: 5000 })
+        .then(() => true)
+        .catch(() => false);
 
-      if (
-        await offerRemovedPopup.isVisible().catch(() => false)
-      ) {
+      if (isOfferRemovedPopupVisible) {
         console.log("⚠️ Closing Offer Removed popup");
         await page.getByRole("button", { name: "Got it" }).click();
-        await expect(offerRemovedPopup).toBeHidden();
+        await expect(offerRemovedHeading).toBeHidden({ timeout: 5000 });
       }
 
       // After offer removal → user lands on F&B
-      await page.waitForURL(/\/fnb/);
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 15000 }
+      );
 
       await verifyFNBPageBasics(
         page,
-        testData.sidePanelApiData,
-        testData.movie,
-        testData.cinemaId,
+        sidePanelData,
+        movie,
+        cinemaId,
         reservationId
       );
 
       // Back again from F&B → Seat Selection
       console.log("🔙 Navigating back from F&B page");
-      cancelTransactionPromise = waitForCancelTransaction();
+      cancelTransactionPromise = waitForCancelReservation();
       await page.locator(".rounded-full.hover\\:cursor-pointer").click();
     } else {
       console.log("ℹ️ Offer remove API not called (skip_fnb=true flow)");
     }
 
     // ===============================
-    // CANCEL TRANSACTION (ALWAYS)
+    // CANCEL RESERVATION (ALWAYS)
     // ===============================
-    console.log("⏳ Waiting for cancel transaction API");
+    console.log("⏳ Waiting for cancel reservation API");
 
     const cancelResponse = await cancelTransactionPromise;
     const cancelResponseData = await cancelResponse.json();
+    console.log(
+      "📝 Cancel Reservation API Response:",
+      JSON.stringify(cancelResponseData, null, 2)
+    );
 
     expect(cancelResponse.status()).toBe(200);
-    expect(cancelResponseData).toMatchObject({
-      statusCode: 200,
-      success: true,
-      message: "Transaction successfully canceled.",
-      data: null,
-    });
+    expect(cancelResponseData?.success).toBe(true);
+    expect(cancelResponse.url()).toContain(
+      `/api/reservations/${reservationId}/cancel`
+    );
 
-    console.log("✅ Cancel transaction API verified");
+    console.log("✅ Cancel reservation API verified");
 
     // ===============================
     // VERIFY SEAT SELECTION PAGE
     // ===============================
     const seatSelectionUrl = new RegExp(
-      `/seat-selection/cinema/${testData.cinemaId}/session/${testData.bookingResult.sessionId}`
+      `/seat-selection/cinema/${cinemaId}/session/${sessionId}`
     );
 
-    await expect(page).toHaveURL(seatSelectionUrl);
+    await expect(page).toHaveURL(seatSelectionUrl, { timeout: 20000 });
     console.log("✅ Navigated back to seat selection page");
+    console.log("✅ TC_06 COMPLETED");
   });
 
   // ============================================================================
@@ -1701,37 +1195,35 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
-    const bookingResult = await dynamicBooking(page, movieId);
-    await loginAndCaptureTokenBooking(page);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    let cinemaId = bookingResult.cinemaId;
-    if (!cinemaId) {
-      const match = page.url().match(/cinema\/(\d+)/);
-      if (match) cinemaId = match[1];
-      else throw new Error("Cinema ID could not be found.");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const sidePanelApi = await request.get(
-      `${BACKEND_URL}/api/booking/side-panel/cinemas/${cinemaId}/sessions/${bookingResult.sessionId}?country_id=${COUNTRY_ID}&channel=web`
-    );
-    const sidePanelApiData = await sidePanelApi.json();
-    const sidePanelData = sidePanelApiData.data;
-
-    const { selectedSeats, seatPriceMap, totalTicketPrice } = await selectSeats(
-      page,
+    const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      bookingResult.sessionId
+      sessionId
     );
+
+    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+      await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
+        screenIndicatorTimeout: 185000,
+      });
 
     console.log(
       "Selected seats:",
@@ -1740,51 +1232,45 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       totalTicketPrice
     );
 
-    let bookingFeeCents = 500;
-    let skipFnb = false;
-
     const selectSeatsResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
+        resp.url().includes("/api/reservations/seats") &&
         resp.request().method() === "POST"
     );
 
     await page.getByRole("button", { name: "Continue" }).click();
 
-    try {
-      const selectSeatsResponse = await selectSeatsResponsePromise;
-      const selectSeatsApiData = await selectSeatsResponse.json();
-      bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
-      console.log("skip_fnb:", skipFnb);
-    } catch {
-      console.warn("Could not capture select-seats API response");
-    }
+    const selectSeatsResponse = await selectSeatsResponsePromise;
+    expect(selectSeatsResponse.ok()).toBeTruthy();
+    const selectSeatsApiData = await selectSeatsResponse.json();
+    const bookingFeeCents =
+      selectSeatsApiData?.data?.bookingFee ??
+      selectSeatsApiData?.data?.booking_fee_in_cents ??
+      0;
+    const skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const reservationId =
+      selectSeatsApiData?.data?.reservationId ??
+      selectSeatsApiData?.data?.reservation_id;
+    expect(reservationId).toBeTruthy();
+    console.log("skip_fnb:", skipFnb, "reservationId:", reservationId);
 
     // ======================================================
     // F&B PAGE HANDLING (ONLY WHEN skip_fnb = false)
     // ======================================================
     let fbTracker = null;
+    let reconciledFbTotalQAR = 0;
 
     if (!skipFnb) {
-      const [concessionsResponse, trendingResponse] = await Promise.all([
-        page.waitForResponse(
-          (resp) =>
-            resp.url().includes("/api/booking/concessions/cinema/") &&
-            !resp.url().includes("trending")
-        ),
-        page.waitForResponse(
-          (resp) =>
-            resp.url().includes("/api/booking/concessions/cinema/") &&
-            resp.url().includes("trending")
-        ),
-      ]);
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
+      );
 
-      const concessionsData = await concessionsResponse.json();
-      // await page.waitForLoadState("networkidle");
-      // await expect(
-      //   page.getByRole("heading", { name: "Snack Time!" })
-      // ).toBeVisible();
+      const { concessionsData } = await getConcessionsAndTrendingNewBackend(
+        request,
+        cinemaId
+      );
+
       await expect(page.getByText('Snack Time!')).toBeVisible();
 
       console.log("\n=== Starting Enhanced F&B Selection Flow ===");
@@ -1800,49 +1286,100 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       console.log(`  - Items with modifiers: ${itemsWithModifiers.length}`);
       console.log(`  - Items with alternates: ${itemsWithAlternates.length}`);
 
+      let selectedNoModItem = null;
+      let selectedModItem = null;
+      let selectedAltItem = null;
+
       if (itemsWithNoModifiers.length > 0) {
-        const selectedItem = itemsWithNoModifiers[0];
+        selectedNoModItem = itemsWithNoModifiers[0];
         console.log(
-          `🎯 Adding F&B Item (No Modifiers): ${selectedItem.itemName}`
+          `🎯 Adding F&B Item (No Modifiers): ${selectedNoModItem.itemName}`
         );
-        await addFandBItemNoModifiers(page, selectedItem, fbTracker);
+        await addFandBItemNoModifiers(page, selectedNoModItem, fbTracker);
       }
 
       if (itemsWithModifiers.length > 0) {
-        const selectedItem = itemsWithModifiers[0];
-        console.log(
-          `🎯 Adding F&B Item (With Modifiers): ${selectedItem.itemName}`
+        const mandatoryModifierItem = itemsWithModifiers.find(
+          ({ item }) =>
+            item.ModifierGroups?.length > 0 &&
+            item.ModifierGroups.every(
+              (group) => (group.minimum_quantity ?? 0) > 0
+            )
         );
-        await addFandBItemWithModifiers(page, selectedItem, fbTracker);
+        if (!mandatoryModifierItem) {
+          throw new Error(
+            "No modifier concession item found where all ModifierGroups have minimum_quantity > 0"
+          );
+        }
+        selectedModItem = mandatoryModifierItem;
+        console.log(
+          `🎯 Adding F&B Item (With Modifiers): ${selectedModItem.itemName}`,
+          selectedModItem.item.ModifierGroups.map((g) => ({
+            group: g.description || g.modifier_group_name,
+            min: g.minimum_quantity,
+            max: g.maximum_quantity,
+          }))
+        );
+        await addFandBItemWithModifiers(page, selectedModItem, fbTracker);
       }
 
       if (itemsWithAlternates.length > 0) {
-        const selectedItem = itemsWithAlternates[0];
+        selectedAltItem = itemsWithAlternates[0];
         console.log(
-          `🎯 Adding F&B Item (With Alternates): ${selectedItem.itemName}`
+          `🎯 Adding F&B Item (With Alternates): ${selectedAltItem.itemName}`
         );
-        await addFandBItemWithAlternates(page, selectedItem, fbTracker);
+        await addFandBItemWithAlternates(page, selectedAltItem, fbTracker);
       }
+
+      const concessionsUpdatePromise = page.waitForResponse(
+        (resp) =>
+          resp.url().includes("/api/reservations/concessions") &&
+          resp.request().method() === "POST"
+      );
+
+      await page.getByRole("button", { name: "Continue" }).click();
+
+      const concessionsUpdateResponse = await concessionsUpdatePromise;
+      const reconciliation = await verifyConcessionsReservationUpdateNewBackend({
+        concessionsUpdateResponse,
+        reservationId,
+        cinemaId,
+        sessionId,
+        selectedNoModItem,
+        selectedModItem,
+        selectedAltItem,
+        fbTracker,
+      });
+      reconciledFbTotalQAR = reconciliation.reconciledFbTotalQAR;
 
       console.log(
         `\n✅ F&B Selection Complete - ${
           fbTracker.items.length
-        } items added, Total: ${CURRENCY} ${fbTracker.totalPrice.toFixed(2)}`
+        } items added, Tracked Total: ${CURRENCY} ${fbTracker.totalPrice.toFixed(
+          2
+        )}, Reconciled Total: ${CURRENCY} ${reconciledFbTotalQAR.toFixed(2)}`
       );
 
-      await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
+      await page.waitForURL(
+        new RegExp(
+          `/payment/${reservationId}\\?.*cinemaId=${cinemaId}.*sessionId=${sessionId}`
+        ),
+        { timeout: 25000 }
+      );
     } else {
       console.log(
         "🚀 skip_fnb=true → Skipping F&B and waiting for Payment page"
       );
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
+      await page.waitForURL(
+        new RegExp(
+          `/payment/${reservationId}\\?.*cinemaId=${cinemaId}.*sessionId=${sessionId}`
+        ),
+        { timeout: 25000 }
+      );
     }
 
-    // await page.waitForLoadState("networkidle");
-
     // ======================================================
-    // PAYMENT PAGE VERIFICATION (UNCHANGED)
+    // PAYMENT PAGE VERIFICATION
     // ======================================================
     console.log("\n=== Verifying Payment Page ===");
 
@@ -1851,7 +1388,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     ).toBeVisible();
 
     const paymentSidePanel = page
-      .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
+      .locator(".flex-col.bg-\\[\\#B3B2B340\\]")
       .first();
 
     await expect(paymentSidePanel).toBeVisible();
@@ -1870,7 +1407,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("✓ Payment page loaded successfully");
 
     // ======================================================
-    // VERIFY SEATS (UNCHANGED)
+    // VERIFY SEATS
     // ======================================================
     await page
       .locator("div")
@@ -1909,10 +1446,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     }
 
     // ======================================================
-    // TOTAL VERIFICATION (SAFE)
+    // TOTAL VERIFICATION
     // ======================================================
     const bookingFeeQAR = bookingFeeCents / 100;
-    const fbTotal = skipFnb ? 0 : fbTracker.totalPrice;
+    const fbTotal = skipFnb ? 0 : reconciledFbTotalQAR;
     const grandTotal = totalTicketPrice + fbTotal + bookingFeeQAR;
 
     const expectedTotal = grandTotal.toFixed(2);
@@ -1946,40 +1483,42 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_08 STARTED");
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
-    const bookingResult = await dynamicBooking(page, movieId);
-    const authToken = await loginAndCaptureTokenBooking(page);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    let cinemaId = bookingResult.cinemaId;
-    if (!cinemaId) {
-      const match = page.url().match(/cinema\/(\d+)/);
-      if (match) cinemaId = match[1];
-      else throw new Error("Cinema ID could not be found.");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const sidePanelApi = await request.get(
-      `${BACKEND_URL}/api/booking/side-panel/cinemas/${cinemaId}/sessions/${bookingResult.sessionId}?country_id=${COUNTRY_ID}&channel=web`
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
+      cinemaId,
+      sessionId
     );
-    const sidePanelApiData = await sidePanelApi.json();
-    const sidePanelData = sidePanelApiData.data;
 
-    const { selectedSeats, totalTicketPrice } = await selectSeats(
+    const { selectedSeats, totalTicketPrice } = await selectSeatsNewBackend(
       page,
       request,
       cinemaId,
-      bookingResult.sessionId
+      sessionId,
+      { screenIndicatorTimeout: 185000 }
     );
 
     console.log(
@@ -1989,26 +1528,34 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       totalTicketPrice
     );
 
-    let bookingFeeCents = 500;
-    let skipFnb = false;
-
+    // ================== SELECT SEATS API CAPTURE ==================
     const selectSeatsResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
+        resp.url().includes("/api/reservations/seats") &&
         resp.request().method() === "POST"
     );
 
     await page.getByRole("button", { name: "Continue" }).click();
 
-    try {
-      const selectSeatsResponse = await selectSeatsResponsePromise;
-      const selectSeatsApiData = await selectSeatsResponse.json();
-      bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
-      console.log("skip_fnb:", skipFnb);
-    } catch {
-      console.warn("Could not capture select-seats API response");
-    }
+    const selectSeatsResponse = await selectSeatsResponsePromise;
+    expect(selectSeatsResponse.ok()).toBeTruthy();
+    const selectSeatsApiData = await selectSeatsResponse.json();
+
+    const bookingFeeCents =
+      selectSeatsApiData?.data?.bookingFee ??
+      selectSeatsApiData?.data?.booking_fee_in_cents ??
+      0;
+    const skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const reservationId =
+      selectSeatsApiData?.data?.reservationId ??
+      selectSeatsApiData?.data?.reservation_id;
+    expect(reservationId).toBeTruthy();
+
+    console.log("📌 select-seats API:", {
+      bookingFeeCents,
+      skip_fnb: skipFnb,
+      reservationId,
+    });
 
     // ======================================================
     // F&B PAGE HANDLING (ONLY WHEN skip_fnb = false)
@@ -2016,63 +1563,144 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     let fbTracker = null;
 
     if (!skipFnb) {
-      const concessionsResponse = await page.waitForResponse((resp) =>
-        resp.url().includes("/api/booking/concessions/cinema/")
+      console.log("➡️ skip_fnb=false → Navigating to F&B page");
+
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
       );
 
-      const concessionsData = await concessionsResponse.json();
-      // await page.waitForLoadState("networkidle");
+      const { concessionsData } = await getConcessionsAndTrendingNewBackend(
+        request,
+        cinemaId
+      );
 
-      // await expect(
-      //   page.getByRole("heading", { name: "Snack Time!" })
-      // ).toBeVisible();
-      await expect(page.getByText('Snack Time!')).toBeVisible();
+      await expect(page.getByText("Snack Time!")).toBeVisible();
 
       console.log("\n=== Starting F&B Selection Flow (No Modifiers Only) ===");
 
       fbTracker = createFBTracker();
       const { itemsWithNoModifiers } = categorizeFandBItems(concessionsData);
+      console.log(`Items without modifiers: ${itemsWithNoModifiers.length}`);
+      expect(itemsWithNoModifiers.length).toBeGreaterThan(0);
 
-      if (itemsWithNoModifiers.length > 0) {
-        const selectedItem = itemsWithNoModifiers[0];
-        await addFandBItemNoModifiers(page, selectedItem, fbTracker);
-      }
+      const selectedItem = itemsWithNoModifiers[0];
+      await addFandBItemNoModifiers(page, selectedItem, fbTracker);
+      console.log(`✓ Added F&B item: ${selectedItem.itemName}`);
+
+      const concessionsUpdatePromise = page.waitForResponse(
+        (resp) =>
+          resp.url().includes("/api/reservations/concessions") &&
+          resp.request().method() === "POST"
+      );
 
       await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
+
+      const concessionsUpdateResponse = await concessionsUpdatePromise;
+      expect(concessionsUpdateResponse.status()).toBe(200);
+
+      const concessionsReqPayload = concessionsUpdateResponse
+        .request()
+        .postDataJSON();
+      expect(concessionsReqPayload.reservation_id).toBe(reservationId);
+      expect(String(concessionsReqPayload.cinema_id)).toBe(String(cinemaId));
+      expect(String(concessionsReqPayload.session_id)).toBe(String(sessionId));
+      expect(concessionsReqPayload.concessions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Id: String(selectedItem.item.vista_concession_id),
+            Quantity: 1,
+            Modifiers: [],
+          }),
+        ])
+      );
+
+      const concessionsUpdateJson = await concessionsUpdateResponse.json();
+      expect(concessionsUpdateJson.success).toBe(true);
+      expect(concessionsUpdateJson.data?.concession_price_in_cents).toBe(
+        Math.round(fbTracker.totalPrice * 100)
+      );
+      expect(concessionsUpdateJson.data?.concessionItemData).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            concession_id: String(selectedItem.item.vista_concession_id),
+            quantity: 1,
+          }),
+        ])
+      );
+      console.log("✓ Reservation updated with F&B item (no modifiers)");
     } else {
       console.log(
         "🚀 skip_fnb=true → Skipping F&B and navigating directly to Payment"
       );
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
     }
 
     // ======================================================
-    // PAYMENT PAGE VERIFICATION (UNCHANGED)
+    // PAYMENT PAGE VERIFICATION
     // ======================================================
-    // await page.waitForLoadState("networkidle");
+    await page.waitForURL(
+      new RegExp(
+        `/payment/${reservationId}\\?.*cinemaId=${cinemaId}.*sessionId=${sessionId}`
+      ),
+      { timeout: 25000 }
+    );
 
     const paymentSidePanel = page
-      .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
+      .locator(".flex-col.bg-\\[\\#B3B2B340\\]")
       .first();
 
     await expect(paymentSidePanel).toBeVisible();
+    await expect(paymentSidePanel.getByText("Booking Details")).toBeVisible();
+    await expect(
+      paymentSidePanel.getByText(sidePanelData.movie.movie_name)
+    ).toBeVisible();
+    await expect(
+      paymentSidePanel.getByText(sidePanelData.show_date)
+    ).toBeVisible();
+    await expect(
+      paymentSidePanel.locator("span", { hasText: sidePanelData.show_time })
+    ).toBeVisible();
+
+    // ======================================================
+    // SEAT VERIFICATION
+    // ======================================================
+    await page
+      .locator("div")
+      .filter({ hasText: /^Seats$/ })
+      .first()
+      .click();
+
+    const sortedSeats = [...selectedSeats].sort((a, b) => {
+      const rowA = a.match(/[A-Za-z]+/)[0];
+      const rowB = b.match(/[A-Za-z]+/)[0];
+      if (rowA !== rowB) return rowA.localeCompare(rowB);
+      return parseInt(a.match(/\d+/)[0]) - parseInt(b.match(/\d+/)[0]);
+    });
+
+    await expect(
+      paymentSidePanel.getByText(sortedSeats.join(", "))
+    ).toBeVisible();
 
     // ================= TOTAL BEFORE GIFT CARD =================
     const bookingFeeQAR = bookingFeeCents / 100;
-    const fbTotal = skipFnb ? 0 : fbTracker.totalPrice;
-    const grandTotal = totalTicketPrice + fbTotal + bookingFeeQAR;
+    const fbTotal = fbTracker ? fbTracker.totalPrice : 0;
+    const grandTotal = Number((totalTicketPrice + fbTotal + bookingFeeQAR).toFixed(2));
 
+    const roundedGrandTotal = Number(grandTotal.toFixed(2));
+    const beforeTotalPattern = Number.isInteger(roundedGrandTotal)
+      ? `${roundedGrandTotal}(?:\\.00)?`
+      : roundedGrandTotal.toFixed(2).replace(".", "\\.");
     const beforeTotalRegex = new RegExp(
-      `${ESCAPED_CURRENCY}\\s*${grandTotal.toString().replace(".", "\\.?")}`,
+      `^${ESCAPED_CURRENCY}\\s*${beforeTotalPattern}$`,
       "i"
     );
 
-    await expect(
-      paymentSidePanel.getByText("Total Price", { exact: true })
-    ).toBeVisible();
-
-    await expect(paymentSidePanel.getByText(beforeTotalRegex)).toBeVisible();
+    const totalPriceLabel = paymentSidePanel.getByText("Total Price", {
+      exact: true,
+    });
+    await expect(totalPriceLabel).toBeVisible();
+    const totalPriceRow = totalPriceLabel.locator("xpath=ancestor::div[1]");
+    await expect(totalPriceRow.getByText(beforeTotalRegex).first()).toBeVisible();
 
     console.log(`✓ Verified total before gift card: ${CURRENCY} ${grandTotal}`);
 
@@ -2089,10 +1717,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
 
       for (const fbItem of fbTracker.items) {
         const itemNameToVerify = fbItem.concessionItemName || fbItem.name;
-        const escapedName = itemNameToVerify.replace(
-          /[.*+?^${}()|[\]\\]/g,
-          "\\$&"
-        );
+        const escapedName = escapeRegExp(itemNameToVerify);
 
         await expect(
           page.getByText(new RegExp(escapedName, "i")).first()
@@ -2102,57 +1727,25 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       }
     }
 
-    // ================= APPLY GIFT CARD =================
-    const giftCardResult = await applyPartialGiftCardAndProceedToCreditPayment(
+    // ================= APPLY GIFT CARD + VERIFY COMBINED CREDIT CARD PAYMENT =================
+    const giftCardResult = await applyPartialGiftCardNewBackend({
       page,
       request,
-      authToken,
-      grandTotal
-    );
+      reservationId,
+      paymentSidePanel,
+      grandTotalQAR: grandTotal,
+    });
 
-    // ================= CONDITIONAL VERIFICATION =================
-    if (giftCardResult?.appliedAmountQAR > 0) {
-      const appliedAmount = giftCardResult.appliedAmountQAR;
-      const remainingAmount = giftCardResult.remainingAmountQAR;
-
-      console.log("🔍 Verifying gift card discount in side panel");
-
-      await expect(
-        paymentSidePanel.getByText("Gift Card Discount", {
-          exact: true,
-        })
-      ).toBeVisible();
-
-      await expect(
-        paymentSidePanel.getByText(
-          new RegExp(`-\\s*${ESCAPED_CURRENCY}\\s*${appliedAmount}`, "i")
-        )
-      ).toBeVisible();
-
-      console.log(`✓ Verified Gift Card Discount: - ${CURRENCY} ${appliedAmount}`);
-
-      const afterTotalRegex = new RegExp(
-        `${ESCAPED_CURRENCY}\\s*${remainingAmount.toString().replace(".", "\\.?")}`,
-        "i"
-      );
-
-      await expect(paymentSidePanel.getByText(afterTotalRegex)).toBeVisible();
-
-      console.log(`✓ Verified total after gift card: ${CURRENCY} ${remainingAmount}`);
-    } else {
-      console.log("ℹ️ Gift card not applied — skipping gift card verification");
-    }
-
-    console.log(`Movie: ${sidePanelData.movie.movie_name}`);
-    console.log(`Seats: ${selectedSeats.join(", ")}`);
-    console.log(`skip_fnb: ${skipFnb}`);
-    if (giftCardResult?.remainingAmountQAR !== undefined) {
-      console.log(
-        `Final Total (payable): ${CURRENCY} ${giftCardResult.remainingAmountQAR}`
-      );
-    } else {
-      console.log(`Final Total (payable): ${CURRENCY} ${grandTotal}`);
-    }
+    console.log({
+      movie: sidePanelData.movie.movie_name,
+      seats: selectedSeats.join(", "),
+      skip_fnb: skipFnb,
+      totalBeforeGiftCard: grandTotal,
+      appliedGiftCardAmount: giftCardResult.appliedAmountQAR,
+      remainingPayableAmount: giftCardResult.remainingAmountQAR,
+      cardMasked: giftCardResult.cardMasked,
+    });
+    console.log("✅ TC_08 COMPLETED");
   });
 
   // ============================================================================
@@ -2163,42 +1756,44 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     page,
     request,
   }) => {
+    console.log("🚀 TC_09 STARTED");
 
     await page.goto(`${BASE_URL}/home`, {
       waitUntil: "domcontentloaded",
     });
     await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
 
-    const selectedMovie = await selectMovieDynamically(page, request);
-    const { movie, movieId } = await getMovieDetails(
+    const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
+    const { movie, movieId } = await getMovieDetailsNewBackend(
       page,
       request,
       selectedMovie
     );
     console.log("Movie data fetched:", movie.movie_title);
 
-    await verifyMovieDetailsPage(page, movie);
-    const bookingResult = await dynamicBooking(page, movieId);
-    const authToken = await loginAndCaptureTokenBooking(page);
+    await verifyMovieDetailsPageNewBackend(page, movie);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
+    await authenticateAndConfirmAgeRatingNewBackend(page);
 
-    let cinemaId = bookingResult.cinemaId;
-    if (!cinemaId) {
-      const match = page.url().match(/cinema\/(\d+)/);
-      if (match) cinemaId = match[1];
-      else throw new Error("Cinema ID could not be found.");
+    const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
+    const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
+    const sessionId = urlMatch ? urlMatch[2] : bookingResult.sessionId;
+    if (!cinemaId || !sessionId) {
+      throw new Error("Cinema ID or Session ID could not be determined.");
     }
 
-    const sidePanelApi = await request.get(
-      `${BACKEND_URL}/api/booking/side-panel/cinemas/${cinemaId}/sessions/${bookingResult.sessionId}?country_id=${COUNTRY_ID}&channel=web`
+    const sidePanelData = await getSidePanelDataNewBackend(
+      request,
+      cinemaId,
+      sessionId
     );
-    const sidePanelApiData = await sidePanelApi.json();
-    const sidePanelData = sidePanelApiData.data;
 
-    const { selectedSeats, totalTicketPrice } = await selectSeats(
+    const { selectedSeats, totalTicketPrice } = await selectSeatsNewBackend(
       page,
       request,
       cinemaId,
-      bookingResult.sessionId
+      sessionId,
+      { screenIndicatorTimeout: 185000 }
     );
 
     console.log(
@@ -2208,26 +1803,34 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       totalTicketPrice
     );
 
-    let bookingFeeCents = 500;
-    let skipFnb = false;
-
+    // ================== SELECT SEATS API CAPTURE ==================
     const selectSeatsResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes("/api/booking/select-seats") &&
+        resp.url().includes("/api/reservations/seats") &&
         resp.request().method() === "POST"
     );
 
     await page.getByRole("button", { name: "Continue" }).click();
 
-    try {
-      const selectSeatsResponse = await selectSeatsResponsePromise;
-      const selectSeatsApiData = await selectSeatsResponse.json();
-      bookingFeeCents = selectSeatsApiData?.data?.bookingFee ?? 500;
-      skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
-      console.log("skip_fnb:", skipFnb);
-    } catch {
-      console.warn("Could not capture select-seats API response");
-    }
+    const selectSeatsResponse = await selectSeatsResponsePromise;
+    expect(selectSeatsResponse.ok()).toBeTruthy();
+    const selectSeatsApiData = await selectSeatsResponse.json();
+
+    const bookingFeeCents =
+      selectSeatsApiData?.data?.bookingFee ??
+      selectSeatsApiData?.data?.booking_fee_in_cents ??
+      0;
+    const skipFnb = selectSeatsApiData?.data?.skip_fnb === true;
+    const reservationId =
+      selectSeatsApiData?.data?.reservationId ??
+      selectSeatsApiData?.data?.reservation_id;
+    expect(reservationId).toBeTruthy();
+
+    console.log("📌 select-seats API:", {
+      bookingFeeCents,
+      skip_fnb: skipFnb,
+      reservationId,
+    });
 
     // ======================================================
     // F&B PAGE HANDLING (ONLY WHEN skip_fnb = false)
@@ -2235,55 +1838,91 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     let fbTracker = null;
 
     if (!skipFnb) {
-      const concessionsResponse = await page.waitForResponse((resp) =>
-        resp.url().includes("/api/booking/concessions/cinema/")
+      console.log("➡️ skip_fnb=false → Navigating to F&B page");
+
+      await page.waitForURL(
+        new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
+        { timeout: 20000 }
       );
 
-      const concessionsData = await concessionsResponse.json();
-      // await page.waitForLoadState("networkidle");
+      const { concessionsData } = await getConcessionsAndTrendingNewBackend(
+        request,
+        cinemaId
+      );
 
-      // await expect(
-      //   page.getByRole("heading", { name: "Snack Time!" })
-      // ).toBeVisible();
-      await expect(page.getByText('Snack Time!')).toBeVisible();
+      await expect(page.getByText("Snack Time!")).toBeVisible();
 
       console.log("\n=== Starting F&B Selection Flow (No Modifiers Only) ===");
 
       fbTracker = createFBTracker();
       const { itemsWithNoModifiers } = categorizeFandBItems(concessionsData);
+      console.log(`Items without modifiers: ${itemsWithNoModifiers.length}`);
+      expect(itemsWithNoModifiers.length).toBeGreaterThan(0);
 
-      if (itemsWithNoModifiers.length > 0) {
-        const selectedItem = itemsWithNoModifiers[0];
-        await addFandBItemNoModifiers(page, selectedItem, fbTracker);
-        console.log(`✅ Successfully added: ${selectedItem.itemName}`);
-      }
+      const selectedItem = itemsWithNoModifiers[0];
+      await addFandBItemNoModifiers(page, selectedItem, fbTracker);
+      console.log(`✅ Successfully added: ${selectedItem.itemName}`);
+
+      const concessionsUpdatePromise = page.waitForResponse(
+        (resp) =>
+          resp.url().includes("/api/reservations/concessions") &&
+          resp.request().method() === "POST"
+      );
 
       await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
+
+      const concessionsUpdateResponse = await concessionsUpdatePromise;
+      expect(concessionsUpdateResponse.status()).toBe(200);
+
+      const concessionsReqPayload = concessionsUpdateResponse
+        .request()
+        .postDataJSON();
+      expect(concessionsReqPayload.reservation_id).toBe(reservationId);
+      expect(String(concessionsReqPayload.cinema_id)).toBe(String(cinemaId));
+      expect(String(concessionsReqPayload.session_id)).toBe(String(sessionId));
+      expect(concessionsReqPayload.concessions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            Id: String(selectedItem.item.vista_concession_id),
+            Quantity: 1,
+            Modifiers: [],
+          }),
+        ])
+      );
+
+      const concessionsUpdateJson = await concessionsUpdateResponse.json();
+      expect(concessionsUpdateJson.success).toBe(true);
+      expect(concessionsUpdateJson.data?.concession_price_in_cents).toBe(
+        Math.round(fbTracker.totalPrice * 100)
+      );
+      expect(concessionsUpdateJson.data?.concessionItemData).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            concession_id: String(selectedItem.item.vista_concession_id),
+            quantity: 1,
+          }),
+        ])
+      );
+      console.log("✓ Reservation updated with F&B item (no modifiers)");
     } else {
       console.log(
         "🚀 skip_fnb=true → Skipping F&B and navigating directly to Payment"
       );
-      await page.waitForURL((url) => url.pathname.includes("/payment"));
     }
 
     // ======================================================
     // PAYMENT PAGE VERIFICATION
     // ======================================================
-    // await page.waitForLoadState("networkidle");
+    await page.waitForURL(
+      new RegExp(
+        `/payment/${reservationId}\\?.*cinemaId=${cinemaId}.*sessionId=${sessionId}`
+      ),
+      { timeout: 25000 }
+    );
 
-    const paymentSidePanel = page
-      .locator(".flex-col.md\\:bg-\\[\\#B3B2B340\\]")
-      .first();
-
-    await expect(paymentSidePanel).toBeVisible();
-
-    // ======================================================
-    // TOTAL CALCULATION (SAFE)
-    // ======================================================
     const bookingFeeQAR = bookingFeeCents / 100;
-    const fbTotal = skipFnb ? 0 : fbTracker.totalPrice;
-    const grandTotal = totalTicketPrice + fbTotal + bookingFeeQAR;
+    const fbTotal = fbTracker ? fbTracker.totalPrice : 0;
+    const grandTotal = Number((totalTicketPrice + fbTotal + bookingFeeQAR).toFixed(2));
 
     console.log("\n=== Final Totals Calculation ===");
     console.log({
@@ -2292,6 +1931,42 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       bookingFee: bookingFeeQAR,
       grandTotal,
     });
+
+    const paymentSidePanel = page
+      .locator(".flex-col.bg-\\[\\#B3B2B340\\]")
+      .first();
+
+    await expect(paymentSidePanel).toBeVisible();
+    await expect(paymentSidePanel.getByText("Booking Details")).toBeVisible();
+    await expect(
+      paymentSidePanel.getByText(sidePanelData.movie.movie_name)
+    ).toBeVisible();
+    await expect(
+      paymentSidePanel.getByText(sidePanelData.show_date)
+    ).toBeVisible();
+    await expect(
+      paymentSidePanel.locator("span", { hasText: sidePanelData.show_time })
+    ).toBeVisible();
+
+    // ======================================================
+    // SEAT VERIFICATION
+    // ======================================================
+    await page
+      .locator("div")
+      .filter({ hasText: /^Seats$/ })
+      .first()
+      .click();
+
+    const sortedSeats = [...selectedSeats].sort((a, b) => {
+      const rowA = a.match(/[A-Za-z]+/)[0];
+      const rowB = b.match(/[A-Za-z]+/)[0];
+      if (rowA !== rowB) return rowA.localeCompare(rowB);
+      return parseInt(a.match(/\d+/)[0]) - parseInt(b.match(/\d+/)[0]);
+    });
+
+    await expect(
+      paymentSidePanel.getByText(sortedSeats.join(", "))
+    ).toBeVisible();
 
     // ======================================================
     // VERIFY F&B ITEMS IN PAYMENT PAGE (ONLY IF APPLICABLE)
@@ -2308,10 +1983,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
 
       for (const fbItem of fbTracker.items) {
         const itemNameToVerify = fbItem.concessionItemName || fbItem.name;
-        const escapedName = itemNameToVerify.replace(
-          /[.*+?^${}()|[\]\\]/g,
-          "\\$&"
-        );
+        const escapedName = escapeRegExp(itemNameToVerify);
 
         await expect(
           page.getByText(new RegExp(escapedName, "i")).first()
@@ -2331,12 +2003,25 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
 
     await expect(creditCardOption).toBeVisible();
 
-    // ================= COMPLETE NOVO WALLET PAYMENT =================
-    await applyNovoWalletOnly(page, request, authToken, grandTotal);
+    // ================= NOVO WALLET APPLY, SUMMARY & REMOVAL =================
+    const walletResult = await applyAndRemoveNovoWalletNewBackend({
+      page,
+      request,
+      reservationId,
+      paymentSidePanel,
+      grandTotalQAR: grandTotal,
+    });
 
-    console.log(`Movie: ${sidePanelData.movie.movie_name}`);
-    console.log(`Seats: ${selectedSeats.join(", ")}`);
-    console.log(`skip_fnb: ${skipFnb}`);
-    console.log(`Total: ${CURRENCY} ${grandTotal}`);
+    console.log({
+      movie: sidePanelData.movie.movie_name,
+      seats: selectedSeats.join(", "),
+      skip_fnb: skipFnb,
+      total: grandTotal,
+      walletBalanceQAR: walletResult.walletBalanceQAR,
+      appliedAmountQAR: walletResult.appliedAmountQAR,
+      remainingAmountQAR: walletResult.remainingAmountQAR,
+      removedSuccessfully: walletResult.removedSuccessfully,
+    });
+    console.log("✅ TC_09 COMPLETED");
   });
 });
