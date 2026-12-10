@@ -3,6 +3,7 @@ import {
   BASE_URL,
   BACKEND_URL,
   COUNTRY_ID,
+  NEW_BACKEND_COUNTRY_ID,
   CURRENCY,
   newBackendGet,
   newBackendPost,
@@ -1966,5 +1967,1380 @@ export async function setupTest(page, request) {
     rowOrder,
     areaGroupedSeats,
     totalExpectedPrice,
+  };
+}
+
+// ============================================================================
+// NEW BACKEND BOOKING HELPERS (TC_02 MIGRATION)
+// ============================================================================
+
+/**
+ * Fetches available movies from the New Backend (/movies) for Qatar (country_id=178).
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @returns {Promise<Array<Object>>}
+ */
+export async function fetchMoviesFromNewBackend(request) {
+  const response = await newBackendGet("/movies", {
+    params: {
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: "web",
+    },
+    requestContext: request,
+  });
+
+  if (!response.ok()) {
+    throw new Error(`New Backend /movies failed with status ${response.status()}`);
+  }
+
+  const responseData = await response.json();
+  return (
+    responseData.data?.movies?.map((m) => ({
+      movie_title: m.movie_title,
+      movie_id: m.movie_id,
+      movie_slug: m.movie_slug,
+      movie_genre: m.movie_genre,
+    })) || []
+  );
+}
+
+/**
+ * Selects the first non-sports movie from New Backend /movies visible on the homepage.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').APIRequestContext} request
+ */
+export async function selectMovieDynamicallyNewBackend(page, request) {
+  const apiMovies = await fetchMoviesFromNewBackend(request);
+  if (!apiMovies.length) throw new Error("No movies returned from New Backend /movies API");
+
+  let selectedMovie = null;
+  for (const m of apiMovies) {
+    if (hasSportsGenre(m)) continue;
+
+    const title = m.movie_title;
+    if (!title?.trim()) continue;
+    const card = page.getByRole("link").filter({ hasText: title }).first();
+    try {
+      await card.waitFor({ state: "visible", timeout: 4000 });
+      await card.scrollIntoViewIfNeeded();
+      await card.click();
+      selectedMovie = m;
+      break;
+    } catch {
+      continue;
+    }
+  }
+
+  if (!selectedMovie) {
+    throw new Error("No non-sports movie from New Backend /movies is visible on the homepage");
+  }
+  return selectedMovie;
+}
+
+/**
+ * Fetches movie details from the New Backend (/movies/{movieId}).
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {Object} selectedMovie
+ */
+export async function getMovieDetailsNewBackend(page, request, selectedMovie) {
+  let movieId = selectedMovie?.movie_id;
+  let movieSlug = selectedMovie?.movie_slug;
+  const detailsUrlMatch = page
+    .url()
+    .match(/movies\/(?:[^\/?#]+-)?(\d+)(?:\?[^#]*)?$/);
+  if (!movieId && detailsUrlMatch) movieId = detailsUrlMatch[1];
+
+  if (!movieId) {
+    throw new Error("Could not determine movieId for New Backend movie details");
+  }
+
+  const apiResponse = await newBackendGet(`/movies/${movieId}`, {
+    params: {
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: "web",
+    },
+    requestContext: request,
+  });
+
+  if (!apiResponse.ok()) {
+    throw new Error(`New Backend /movies/${movieId} failed with status ${apiResponse.status()}`);
+  }
+
+  const movieData = await apiResponse.json();
+  return {
+    movie: movieData.data,
+    movieId,
+    movieSlug: movieSlug || movieData.data?.movie_slug || "",
+  };
+}
+
+/**
+ * Verifies the movie details page UI against New Backend movie metadata.
+ * @param {import('@playwright/test').Page} page
+ * @param {Object} movie
+ */
+export async function verifyMovieDetailsPageNewBackend(page, movie) {
+  await expect(page).toHaveURL(/\/movies\/(?:.*-)?\d+\/?/);
+  await expect(
+    page.getByRole("heading", { name: movie.movie_title })
+  ).toBeVisible();
+
+  const hours = Math.floor(movie.movie_duration / 60);
+  const minutes = movie.movie_duration % 60;
+  const durationText = `${hours}h ${minutes}m`;
+  await expect(page.getByText(durationText)).toBeVisible();
+
+  const releaseDate = new Date(movie.movie_release_date);
+  const releaseDateFormatted = releaseDate.toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+  });
+  await expect(
+    page.getByText(`Release Date: ${releaseDateFormatted}`)
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Movie Details" }).click();
+  await expect(page.getByText("About the Movie")).toBeVisible();
+  await page
+    .locator("div")
+    .filter({ hasText: /^Timing$/ })
+    .nth(1)
+    .click();
+}
+
+/**
+ * Selects an available date (preferring Wednesday) and an enabled 2D showtime via New Backend APIs.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} movieId
+ */
+export async function dynamicBookingNewBackend(page, request, movieId) {
+  const datesRes = await newBackendGet(`/movies/${movieId}/available-dates`, {
+    params: {
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: "web",
+    },
+    requestContext: request,
+  });
+  if (!datesRes.ok()) {
+    throw new Error(`New Backend /movies/${movieId}/available-dates failed with status ${datesRes.status()}`);
+  }
+  const datesData = await datesRes.json();
+  const dates = datesData.data?.available_dates || [];
+  if (!dates.length) {
+    throw new Error(`No available dates returned for movie ${movieId}`);
+  }
+
+  const selectedDateStr = dates.find((date) => new Date(date).getDay() === 3) || dates[0];
+
+  const sessionsRes = await newBackendGet(`/movies/${movieId}/sessions/by-date/${selectedDateStr}`, {
+    params: {
+      country_id: NEW_BACKEND_COUNTRY_ID,
+      channel: "web",
+    },
+    requestContext: request,
+  });
+  if (!sessionsRes.ok()) {
+    throw new Error(
+      `New Backend /movies/${movieId}/sessions/by-date/${selectedDateStr} failed with status ${sessionsRes.status()}`
+    );
+  }
+  const sessionsData = await sessionsRes.json();
+  const sessionsByCinema = sessionsData.data?.sessions?.[selectedDateStr] || {};
+
+  let pickedSession = null;
+  let pickedCinemaName = null;
+  let pickedExperienceName = null;
+
+  for (const [cinemaName, sessionsList] of Object.entries(sessionsByCinema)) {
+    if (!Array.isArray(sessionsList)) continue;
+    const match2D = sessionsList.find(
+      (s) =>
+        !s.sessionDisabled &&
+        (s.experience_name || s.experience || "").toLowerCase().includes("2d")
+    );
+    if (match2D) {
+      pickedSession = match2D;
+      pickedCinemaName = cinemaName;
+      pickedExperienceName = match2D.experience_name || match2D.experience || "";
+      break;
+    }
+  }
+
+  if (!pickedSession) {
+    for (const [cinemaName, sessionsList] of Object.entries(sessionsByCinema)) {
+      if (!Array.isArray(sessionsList) || !sessionsList.length) continue;
+      pickedSession = sessionsList.find((s) => !s.sessionDisabled) || sessionsList[0];
+      pickedCinemaName = cinemaName;
+      pickedExperienceName = pickedSession.experience_name || pickedSession.experience || "";
+      break;
+    }
+  }
+
+  if (!pickedSession) {
+    throw new Error(`No sessions found for movie ${movieId} on ${selectedDateStr}`);
+  }
+
+  const selectedDate = new Date(selectedDateStr);
+  const today = new Date();
+  const formattedDate =
+    selectedDate.toDateString() === today.toDateString()
+      ? "Today"
+      : `${
+          ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][selectedDate.getDay()]
+        }${selectedDate.getDate()}/`;
+
+  await page.getByText(formattedDate).click();
+
+  const cinemaSection = pickedCinemaName
+    ? page.locator("div").filter({ hasText: new RegExp(`^${escapeRegExp(pickedCinemaName)}$`) }).first()
+    : null;
+  const showtimeScoped = cinemaSection
+    ? cinemaSection.locator("xpath=ancestor::div[2]").getByText(pickedSession.show_time).first()
+    : null;
+
+  if (showtimeScoped && (await showtimeScoped.isVisible().catch(() => false))) {
+    await showtimeScoped.click();
+  } else {
+    await page.getByText(pickedSession.show_time).first().click();
+  }
+
+  return {
+    selectedDate: selectedDateStr,
+    showTime: pickedSession.show_time,
+    sessionId: pickedSession.session_id,
+    cinemaId: pickedSession.cinemaId ?? pickedSession.cinema_id ?? null,
+    cinemaName: pickedCinemaName,
+    experienceName: pickedExperienceName,
+  };
+}
+
+/**
+ * Preserves persistent Chrome profile authentication: if already signed in, proceeds directly
+ * to seat-selection and confirms Age Restriction; if the login gate appears, signs in via UI.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function authenticateAndConfirmAgeRatingNewBackend(page) {
+  const emailInput = page.getByRole("textbox", { name: "Enter your email" });
+  const seatSelectionRegex = /\/seat-selection\/cinema\/\d+\/session\/\d+/;
+
+  const outcome = await Promise.race([
+    page.waitForURL(seatSelectionRegex, { timeout: 20000 }).then(() => "seat-selection"),
+    emailInput.waitFor({ state: "visible", timeout: 20000 }).then(() => "login-required"),
+  ]);
+
+  if (outcome === "login-required") {
+    const sessionPromise = page
+      .waitForResponse(
+        (res) => res.url().includes("/api/auth/session") && res.request().method() === "POST",
+        { timeout: 20000 }
+      )
+      .catch(() => null);
+
+    await emailInput.fill(LOGIN_EMAIL);
+    await page.getByRole("textbox", { name: "Enter your password" }).fill(LOGIN_PASSWORD);
+    await page.getByRole("button", { name: "Sign In" }).click();
+
+    await sessionPromise;
+    await page.waitForURL(seatSelectionRegex, { timeout: 20000 });
+  }
+
+  const confirmButton = page.getByRole("button", { name: "Confirm", exact: true });
+  const ageRatingPopup = page
+    .locator("div.fixed.inset-0")
+    .filter({ hasText: "Age Restriction" })
+    .filter({ has: confirmButton })
+    .first();
+
+  const ageVisible = await ageRatingPopup
+    .waitFor({ state: "visible", timeout: 8000 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (ageVisible) {
+    await expect(confirmButton).toBeEnabled();
+    await confirmButton.click();
+    await expect(ageRatingPopup).toBeHidden({ timeout: 10000 });
+  }
+}
+
+/**
+ * Fetches side-panel metadata from the New Backend (/cinemas/{cinemaId}/sessions/{sessionId}/side-panel).
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} cinemaId
+ * @param {number|string} sessionId
+ */
+export async function getSidePanelDataNewBackend(request, cinemaId, sessionId) {
+  const sidePanelApi = await newBackendGet(
+    `/cinemas/${cinemaId}/sessions/${sessionId}/side-panel`,
+    {
+      params: {
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: "web",
+      },
+      requestContext: request,
+    }
+  );
+
+  if (!sidePanelApi.ok()) {
+    throw new Error(
+      `New Backend side-panel failed (${sidePanelApi.status()}) for cinema=${cinemaId}, session=${sessionId}`
+    );
+  }
+
+  const sidePanelApiData = await sidePanelApi.json();
+  return sidePanelApiData.data;
+}
+
+/**
+ * Fetches seat layout from the New Backend and selects `seatCount` available seats in the UI.
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} cinemaId
+ * @param {number|string} sessionId
+ * @param {number|{seatCount?: number, screenIndicatorTimeout?: number}} [seatCountOrOptions=1]
+ * @param {{screenIndicatorTimeout?: number}} [options={}]
+ */
+export async function selectSeatsNewBackend(
+  page,
+  request,
+  cinemaId,
+  sessionId,
+  seatCountOrOptions = 1,
+  options = {}
+) {
+  const isOptionsArg =
+    seatCountOrOptions !== null && typeof seatCountOrOptions === "object";
+  const seatCount = isOptionsArg
+    ? (seatCountOrOptions.seatCount ?? 1)
+    : seatCountOrOptions;
+  const { screenIndicatorTimeout = 15000 } = isOptionsArg
+    ? seatCountOrOptions
+    : options;
+
+  // Seat selection is where Cloudflare's "Verify you are human" shows up. Wait for a human to clear it
+  // here (own time budget, test clock paused) instead of inside the Screen Indicator assertion's timeout.
+  await page.waitForCloudflareClear?.();
+
+  const seatLayoutResponse = await newBackendGet(
+    `/cinemas/${cinemaId}/sessions/${sessionId}/seat-layout`,
+    {
+      params: {
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: "web",
+      },
+      requestContext: request,
+    }
+  );
+
+  if (!seatLayoutResponse.ok()) {
+    throw new Error(
+      `New Backend seat-layout failed (${seatLayoutResponse.status()}) for cinema=${cinemaId}, session=${sessionId}`
+    );
+  }
+
+  const seatLayoutData = await seatLayoutResponse.json();
+  const layout = seatLayoutData.data;
+
+  await expect(page.getByRole("img", { name: "Screen Indicator" })).toBeVisible({
+    timeout: screenIndicatorTimeout,
+  });
+
+  const availableSeats = await page
+    .locator(
+      'xpath=//div[contains(@class,"flex")][./preceding-sibling::div[1]/span[normalize-space()!=""]]//div[contains(@class,"cursor-pointer")][./span[normalize-space()!=""]]'
+    )
+    .all();
+
+  if (!availableSeats.length) {
+    throw new Error("No available seats found on seat layout page");
+  }
+
+  const selectedSeats = [];
+  const seatPriceMap = new Map();
+
+  for (let i = 0; i < seatCount && availableSeats.length > 0; i++) {
+    const randomIndex = Math.floor(Math.random() * availableSeats.length);
+    const seatLocator = availableSeats[randomIndex];
+
+    const seatNumber = (await seatLocator.locator("span").innerText()).trim();
+    const rowLocator = seatLocator.locator(
+      'xpath=ancestor::div[contains(@class,"flex")][1]/preceding-sibling::div[1]/span'
+    );
+    const rowName = (await rowLocator.first().innerText()).trim();
+    const fullSeatName = `${rowName}${seatNumber}`;
+
+    let matchedArea = null;
+    for (const area of layout.areas || []) {
+      const rowData = area.row?.find((r) => r.name === rowName);
+      if (rowData) {
+        matchedArea = area;
+        break;
+      }
+    }
+
+    if (!matchedArea) {
+      throw new Error(`Could not resolve seat price in layout for seat ${fullSeatName}`);
+    }
+
+    selectedSeats.push(fullSeatName);
+    seatPriceMap.set(fullSeatName, {
+      price: matchedArea.priceInCents / 100,
+      areaName: matchedArea.name,
+    });
+
+    await seatLocator.scrollIntoViewIfNeeded();
+    await seatLocator.click();
+    availableSeats.splice(randomIndex, 1);
+  }
+
+  const totalTicketPrice = Array.from(seatPriceMap.values()).reduce(
+    (sum, seat) => sum + seat.price,
+    0
+  );
+  return { selectedSeats, seatPriceMap, totalTicketPrice };
+}
+
+/**
+ * Fetches F&B concessions and trending concessions for a cinema from the New Backend.
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} cinemaId
+ */
+export async function getConcessionsAndTrendingNewBackend(request, cinemaId) {
+  const [concessionsResponse, trendingResponse] = await Promise.all([
+    newBackendGet(`/cinemas/${cinemaId}/concessions`, {
+      params: {
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: "web",
+      },
+      requestContext: request,
+    }),
+    newBackendGet(`/cinemas/${cinemaId}/concessions/trending`, {
+      params: {
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: "web",
+      },
+      requestContext: request,
+    }),
+  ]);
+
+  if (!concessionsResponse.ok()) {
+    throw new Error(
+      `New Backend /cinemas/${cinemaId}/concessions failed with status ${concessionsResponse.status()}`
+    );
+  }
+  if (!trendingResponse.ok()) {
+    throw new Error(
+      `New Backend /cinemas/${cinemaId}/concessions/trending failed with status ${trendingResponse.status()}`
+    );
+  }
+
+  const concessionsData = await concessionsResponse.json();
+  const trendingData = await trendingResponse.json();
+
+  expect(concessionsData?.success).toBe(true);
+  expect(Array.isArray(concessionsData?.data)).toBe(true);
+  expect(trendingData?.success).toBe(true);
+
+  return { concessionsData, trendingData };
+}
+
+/**
+ * Verifies the POST /api/reservations/concessions request and response for TC_07
+ * (normal, modifier, and alternate concession items) and reconciles paid modifiers.
+ */
+export async function verifyConcessionsReservationUpdateNewBackend({
+  concessionsUpdateResponse,
+  reservationId,
+  cinemaId,
+  sessionId,
+  selectedNoModItem = null,
+  selectedModItem = null,
+  selectedAltItem = null,
+  fbTracker,
+}) {
+  expect(concessionsUpdateResponse.status()).toBe(200);
+
+  const reqPayload = concessionsUpdateResponse.request().postDataJSON();
+  const resJson = await concessionsUpdateResponse.json();
+
+  expect(reqPayload.reservation_id).toBe(reservationId);
+  expect(String(reqPayload.cinema_id)).toBe(String(cinemaId));
+  expect(String(reqPayload.session_id)).toBe(String(sessionId));
+  expect(Array.isArray(reqPayload.concessions)).toBe(true);
+  expect(resJson.success).toBe(true);
+
+  const resItems = resJson.data?.concessionItemData || resJson.data?.data || [];
+  let expectedFnbCents = 0;
+  let paidModifiersTotalCents = 0;
+
+  if (selectedNoModItem) {
+    const parentId = String(selectedNoModItem.item.vista_concession_id);
+    const normalReq = reqPayload.concessions.find(
+      (c) => String(c.Id) === parentId && !c.ParentSaleItem
+    );
+    expect(normalReq).toBeDefined();
+    expect(normalReq.Quantity).toBe(1);
+    expect(Array.isArray(normalReq.Modifiers)).toBe(true);
+    expect(normalReq.Modifiers).toHaveLength(0);
+
+    const normalRes = resItems.find((r) => String(r.concession_id) === parentId);
+    expect(normalRes).toBeDefined();
+    expect(normalRes.quantity).toBe(1);
+    expect(normalRes.modifiers || []).toHaveLength(0);
+
+    expectedFnbCents += Number(selectedNoModItem.item.price_in_cents || 0);
+  }
+
+  if (selectedModItem) {
+    const parentId = String(selectedModItem.item.vista_concession_id);
+    const modReq = reqPayload.concessions.find(
+      (c) => String(c.Id) === parentId && !c.ParentSaleItem
+    );
+    expect(modReq).toBeDefined();
+    expect(modReq.Quantity).toBe(1);
+    expect(Array.isArray(modReq.Modifiers)).toBe(true);
+
+    const modifierGroups = selectedModItem.item.ModifierGroups || [];
+    const hasNonEmptyGroups = modifierGroups.some(
+      (g) => Array.isArray(g.modifierItems) && g.modifierItems.length > 0
+    );
+    if (hasNonEmptyGroups) {
+      expect(modReq.Modifiers.length).toBeGreaterThan(0);
+    }
+
+    for (const reqMod of modReq.Modifiers) {
+      let matchedGroup = null;
+      let matchedModItem = null;
+      for (const group of modifierGroups) {
+        const candidate = (group.modifierItems || []).find(
+          (mi) => String(mi.vista_modifier_id || mi.id) === String(reqMod.ModifierItemId)
+        );
+        if (
+          candidate &&
+          (!group.vista_modifier_group_id ||
+            String(group.vista_modifier_group_id) === String(reqMod.ModifierGroupId))
+        ) {
+          matchedGroup = group;
+          matchedModItem = candidate;
+          break;
+        }
+      }
+
+      expect(matchedGroup).toBeTruthy();
+      expect(matchedModItem).toBeTruthy();
+      expect(String(reqMod.ModifierGroupId)).toBe(
+        String(matchedGroup.vista_modifier_group_id || matchedModItem.fk_modifier_group_id)
+      );
+      expect(reqMod.Quantity).toBeGreaterThanOrEqual(1);
+      expect(Number(reqMod.price_in_cents ?? 0)).toBe(
+        Number(matchedModItem.price_in_cents ?? 0)
+      );
+
+      paidModifiersTotalCents +=
+        Number(matchedModItem.price_in_cents ?? 0) * Number(reqMod.Quantity || 1);
+    }
+
+    const modRes = resItems.find((r) => String(r.concession_id) === parentId);
+    expect(modRes).toBeDefined();
+    expect(modRes.quantity).toBe(1);
+    for (const reqMod of modReq.Modifiers) {
+      expect(modRes.modifiers || []).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            vista_modifier_id: String(reqMod.ModifierItemId),
+            quantity: reqMod.Quantity,
+          }),
+        ])
+      );
+    }
+
+    expectedFnbCents +=
+      Number(selectedModItem.item.price_in_cents || 0) + paidModifiersTotalCents;
+  }
+
+  if (selectedAltItem) {
+    const parentId = String(selectedAltItem.item.vista_concession_id);
+    const altReq = reqPayload.concessions.find(
+      (c) => String(c.ParentSaleItem?.ItemId) === parentId
+    );
+    expect(altReq).toBeDefined();
+    expect(altReq.Quantity).toBe(1);
+
+    const matchedAlt = (selectedAltItem.item.AlternateItems || []).find(
+      (alt) => String(alt.vista_alternate_item_id || alt.id) === String(altReq.Id)
+    );
+    expect(matchedAlt).toBeDefined();
+    expect(String(altReq.Id)).toBe(
+      String(matchedAlt.vista_alternate_item_id || matchedAlt.id)
+    );
+    expect(altReq.AlternateItem).toBeDefined();
+    expect(String(altReq.AlternateItem.id)).toBe(String(altReq.Id));
+    expect(Number(altReq.AlternateItem.price_in_cents)).toBe(
+      Number(matchedAlt.price_in_cents)
+    );
+    expect(String(altReq.ParentSaleItem?.ItemId)).toBe(parentId);
+
+    const altRes = resItems.find((r) => String(r.concession_id) === String(altReq.Id));
+    expect(altRes).toBeDefined();
+    expect(altRes.quantity).toBe(1);
+
+    expectedFnbCents += Number(matchedAlt.price_in_cents || 0);
+  }
+
+  expect(Number(resJson.data?.concession_price_in_cents)).toBe(expectedFnbCents);
+  expect(Math.round(fbTracker.totalPrice * 100) + paidModifiersTotalCents).toBe(
+    expectedFnbCents
+  );
+
+  return {
+    reconciledFbTotalQAR: expectedFnbCents / 100,
+    paidModifiersTotalCents,
+    concessionPriceInCents: expectedFnbCents,
+  };
+}
+
+function buildQarAmountRegex(amount) {
+  const rounded = Number(Number(amount).toFixed(2));
+  const amountPattern = Number.isInteger(rounded)
+    ? `${rounded}(?:\\.00)?`
+    : rounded.toFixed(2).replace(".", "\\.");
+  return new RegExp(`^${ESCAPED_CURRENCY}\\s*${amountPattern}$`, "i");
+}
+
+/**
+ * Resolves the authenticated customer Bearer token for New Backend wallet checks
+ * from the active persistent browser session, falling back to /auth/login if needed.
+ * Never logs credentials or tokens.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @returns {Promise<string>}
+ */
+export async function getAuthenticatedCustomerTokenNewBackend(page, request) {
+  const cookies = await page.context().cookies().catch(() => []);
+  const tokenCookie = cookies.find(
+    (c) =>
+      ["user_token", "auth_token", "authorization_token"].includes(c.name) &&
+      c.value &&
+      c.value !== "true"
+  );
+  if (tokenCookie?.value) {
+    return tokenCookie.value.startsWith("Bearer ")
+      ? tokenCookie.value
+      : `Bearer ${tokenCookie.value}`;
+  }
+
+  const storageToken = await page
+    .evaluate(() => {
+      for (const key of ["authorization_token", "auth_token", "access_token"]) {
+        const val = localStorage.getItem(key);
+        if (val && val !== "true") return val;
+      }
+      return null;
+    })
+    .catch(() => null);
+
+  if (storageToken) {
+    return storageToken.startsWith("Bearer ")
+      ? storageToken
+      : `Bearer ${storageToken}`;
+  }
+
+  const loginRes = await newBackendPost(
+    "/auth/login",
+    {
+      user_email: LOGIN_EMAIL,
+      user_password: LOGIN_PASSWORD,
+    },
+    { requestContext: request }
+  );
+
+  if (!loginRes.ok()) {
+    throw new Error(`New Backend /auth/login failed with status ${loginRes.status()}`);
+  }
+
+  const loginJson = await loginRes.json();
+  const rawToken =
+    loginJson?.data?.token || loginJson?.token || loginJson?.access_token;
+  if (!rawToken || typeof rawToken !== "string") {
+    throw new Error("Could not obtain customer auth token from New Backend /auth/login");
+  }
+
+  return rawToken.startsWith("Bearer ") ? rawToken : `Bearer ${rawToken}`;
+}
+
+/**
+ * Validates New Backend v3 Novo Wallet balance, apply, payment summary recalculation
+ * (full and partial coverage), and removal for TC_09 without clicking Pay or Confirm Booking.
+ * Additive helper kept separate from applyNovoWalletOnly so DirectFNB.spec.js is unaffected.
+ */
+export async function applyAndRemoveNovoWalletNewBackend({
+  page,
+  request,
+  reservationId,
+  paymentSidePanel,
+  grandTotalQAR,
+  authToken = null,
+}) {
+  if (!reservationId) {
+    throw new Error("reservationId is required for New Backend Novo Wallet flow");
+  }
+  if (typeof grandTotalQAR !== "number" || Number.isNaN(grandTotalQAR)) {
+    throw new Error("grandTotalQAR must be a valid number");
+  }
+
+  console.log("\n=== New Backend Novo Wallet Apply & Removal Flow ===");
+
+  const bearerToken =
+    authToken && typeof authToken === "string"
+      ? authToken.startsWith("Bearer ")
+        ? authToken
+        : `Bearer ${authToken}`
+      : await getAuthenticatedCustomerTokenNewBackend(page, request);
+
+  // 1. Verify GET /wallet/balance API response
+  const balanceRes = await newBackendGet("/wallet/balance", {
+    headers: {
+      Authorization: bearerToken,
+    },
+    requestContext: request,
+  });
+  expect(balanceRes.status()).toBe(200);
+
+  const balanceJson = await balanceRes.json();
+  expect(balanceJson?.success).toBe(true);
+  expect(balanceJson?.data).toBeDefined();
+
+  const walletBalanceFromApiQAR =
+    balanceJson.data?.wallet_balance !== undefined
+      ? Number(balanceJson.data.wallet_balance)
+      : Number(balanceJson.data?.balance_in_cents ?? balanceJson.data?.balance_amount ?? 0) / 100;
+
+  expect(walletBalanceFromApiQAR).toBeGreaterThanOrEqual(0);
+  console.log(`💼 Wallet Balance (New Backend API): ${CURRENCY} ${walletBalanceFromApiQAR.toFixed(2)}`);
+
+  // 2. Verify wallet balance displayed in UI matches API
+  const walletLabel = page.getByText(/Novo Wallet Balance/i).first();
+  await expect(walletLabel).toBeVisible({ timeout: 10000 });
+  const walletContainer = walletLabel.locator("xpath=ancestor-or-self::div[contains(., 'QAR')][1]");
+
+  let walletBalanceFromUiQAR = 0;
+  await expect
+    .poll(
+      async () => {
+        const text = (
+          (await walletContainer.textContent().catch(() => "")) ||
+          (await walletLabel.textContent().catch(() => "")) ||
+          ""
+        ).trim();
+        const match = text.match(new RegExp(`${ESCAPED_CURRENCY}\\s*([\\d,.]+)`, "i"));
+        walletBalanceFromUiQAR = match ? parseFloat(match[1].replace(/,/g, "")) : 0;
+        return walletBalanceFromUiQAR;
+      },
+      {
+        message: "Waiting for Novo Wallet balance to hydrate in UI",
+        timeout: 15000,
+      }
+    )
+    .toBeCloseTo(walletBalanceFromApiQAR, 2);
+
+  console.log(`💼 Wallet Balance (UI): ${CURRENCY} ${walletBalanceFromUiQAR.toFixed(2)}`);
+
+  if (walletBalanceFromApiQAR <= 0) {
+    console.warn("⚠️ Novo Wallet balance is 0 — skipping wallet toggle assertions");
+    return {
+      walletBalanceQAR: walletBalanceFromApiQAR,
+      appliedAmountQAR: 0,
+      remainingAmountQAR: grandTotalQAR,
+      removedSuccessfully: false,
+      skipped: true,
+    };
+  }
+
+  const totalPriceLabel = paymentSidePanel.getByText("Total Price", { exact: true });
+  await expect(totalPriceLabel).toBeVisible({ timeout: 10000 });
+  const totalPriceRow = totalPriceLabel.locator("xpath=ancestor::div[1]");
+  await expect(totalPriceRow.getByText(buildQarAmountRegex(grandTotalQAR)).first()).toBeVisible();
+
+  const walletToggle = walletContainer
+    .locator("xpath=following-sibling::button[contains(@class,'rounded-full')][1]")
+    .or(page.locator(".rounded-full.w-9").first())
+    .first();
+  await expect(walletToggle).toBeVisible({ timeout: 5000 });
+  await expect(walletToggle).toBeEnabled();
+
+  // 3. Toggle wallet ON and validate POST /wallet/apply ({ reservation_id })
+  const applyResponsePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes("/wallet/apply") &&
+      res.request().method() === "POST"
+  );
+
+  await walletToggle.click();
+
+  const applyResponse = await applyResponsePromise;
+  expect(applyResponse.status()).toBe(200);
+
+  const applyReqPayload = applyResponse.request().postDataJSON();
+  expect(applyReqPayload?.reservation_id).toBe(reservationId);
+
+  const applyJson = await applyResponse.json();
+  expect(applyJson?.success).toBe(true);
+  if (applyJson?.data?.is_wallet_applied !== undefined) {
+    expect(applyJson.data.is_wallet_applied).toBe(true);
+  }
+  if (applyJson?.data?.reservation_id !== undefined) {
+    expect(applyJson.data.reservation_id).toBe(reservationId);
+  }
+
+  const appliedCents = Number(
+    applyJson?.data?.points_applied ?? applyJson?.data?.total_discount ?? 0
+  );
+  expect(appliedCents).toBeGreaterThan(0);
+
+  const appliedAmountQAR = appliedCents / 100;
+  const expectedDiscountQAR = Math.min(grandTotalQAR, walletBalanceFromApiQAR);
+  expect(appliedAmountQAR).toBeCloseTo(expectedDiscountQAR, 2);
+
+  const remainingAmountQAR = Number(Math.max(grandTotalQAR - appliedAmountQAR, 0).toFixed(2));
+  if (applyJson?.data?.updated_price !== undefined) {
+    expect(Number(applyJson.data.updated_price) / 100).toBeCloseTo(remainingAmountQAR, 2);
+  }
+
+  console.log(`✅ Novo Wallet Applied: ${CURRENCY} ${appliedAmountQAR.toFixed(2)}`);
+  console.log(`💰 Remaining Payable Amount: ${CURRENCY} ${remainingAmountQAR.toFixed(2)}`);
+
+  // 4. Verify Wallet Payment row & recalculated Total Price in payment summary
+  const walletPaymentLabel = paymentSidePanel.getByText("Wallet Payment", { exact: true });
+  await expect(walletPaymentLabel).toBeVisible({ timeout: 10000 });
+
+  const walletPaymentRow = walletPaymentLabel.locator("xpath=ancestor::div[1]");
+  const walletDiscountText = (
+    await walletPaymentRow.getByText(new RegExp(`-\\s*${ESCAPED_CURRENCY}`, "i")).textContent()
+  )?.trim();
+  const discountMatch = walletDiscountText?.match(
+    new RegExp(`-\\s*${ESCAPED_CURRENCY}\\s*([\\d,.]+)`, "i")
+  );
+  expect(discountMatch).toBeTruthy();
+  const uiWalletDiscountQAR = parseFloat(discountMatch[1].replace(/,/g, ""));
+  expect(uiWalletDiscountQAR).toBeCloseTo(appliedAmountQAR, 2);
+
+  // When discounted, Total Price renders the crossed-out original price plus the new payable span
+  await expect(
+    totalPriceRow.getByText(buildQarAmountRegex(remainingAmountQAR)).last()
+  ).toBeVisible({ timeout: 10000 });
+
+  const expectedBalanceAfterApplyQAR = Number(
+    Math.max(walletBalanceFromApiQAR - appliedAmountQAR, 0).toFixed(2)
+  );
+  await expect
+    .poll(
+      async () => {
+        const text = ((await walletContainer.textContent().catch(() => "")) || "").trim();
+        const match = text.match(new RegExp(`${ESCAPED_CURRENCY}\\s*([\\d,.]+)`, "i"));
+        return match ? parseFloat(match[1].replace(/,/g, "")) : -1;
+      },
+      {
+        message: "Waiting for UI wallet balance to reflect deducted amount",
+        timeout: 10000,
+      }
+    )
+    .toBeCloseTo(expectedBalanceAfterApplyQAR, 2);
+
+  // Verify Full vs Partial coverage payment UI (never click Confirm Booking or Pay)
+  const confirmBookingBtn = page.getByRole("button", { name: "Confirm Booking" });
+  const creditCardOption = page
+    .locator("div")
+    .filter({ hasText: /^Credit Card$/ })
+    .first();
+
+  if (remainingAmountQAR === 0) {
+    await expect(confirmBookingBtn).toBeVisible({ timeout: 10000 });
+    await expect(confirmBookingBtn).toBeEnabled();
+    console.log("✓ Full wallet coverage verified: Total Price = 0 and Confirm Booking enabled (not clicked)");
+  } else {
+    expect(remainingAmountQAR).toBeGreaterThan(0);
+    await expect(creditCardOption).toBeVisible({ timeout: 10000 });
+    console.log(`✓ Partial wallet coverage verified: remaining ${CURRENCY} ${remainingAmountQAR.toFixed(2)} and Credit Card visible`);
+  }
+
+  // 5. Toggle wallet OFF and verify POST /wallet/remove + summary restoration
+  const removeResponsePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes("/wallet/remove") &&
+      res.request().method() === "POST"
+  );
+
+  await walletToggle.click();
+
+  const removeResponse = await removeResponsePromise;
+  expect(removeResponse.status()).toBe(200);
+
+  const removeReqPayload = removeResponse.request().postDataJSON();
+  expect(removeReqPayload?.reservation_id).toBe(reservationId);
+
+  const removeJson = await removeResponse.json();
+  expect(removeJson?.success).toBe(true);
+  if (removeJson?.data?.is_wallet_applied !== undefined) {
+    expect(removeJson.data.is_wallet_applied).toBe(false);
+  }
+  if (removeJson?.data?.reservation_id !== undefined) {
+    expect(removeJson.data.reservation_id).toBe(reservationId);
+  }
+  if (removeJson?.data?.total_discount !== undefined) {
+    expect(Number(removeJson.data.total_discount)).toBe(0);
+  }
+  if (removeJson?.data?.updated_price !== undefined) {
+    expect(Number(removeJson.data.updated_price) / 100).toBeCloseTo(grandTotalQAR, 2);
+  }
+
+  await expect(paymentSidePanel.getByText("Wallet Payment", { exact: true })).toHaveCount(0);
+  await expect(
+    totalPriceRow.getByText(buildQarAmountRegex(grandTotalQAR)).first()
+  ).toBeVisible({ timeout: 10000 });
+
+  await expect
+    .poll(
+      async () => {
+        const text = ((await walletContainer.textContent().catch(() => "")) || "").trim();
+        const match = text.match(new RegExp(`${ESCAPED_CURRENCY}\\s*([\\d,.]+)`, "i"));
+        return match ? parseFloat(match[1].replace(/,/g, "")) : -1;
+      },
+      {
+        message: "Waiting for UI wallet balance to restore after wallet removal",
+        timeout: 10000,
+      }
+    )
+    .toBeCloseTo(walletBalanceFromApiQAR, 2);
+
+  await expect(confirmBookingBtn).toHaveCount(0);
+  await expect(creditCardOption).toBeVisible({ timeout: 10000 });
+  console.log(`✓ Novo Wallet removal verified: Total Price restored to ${CURRENCY} ${grandTotalQAR.toFixed(2)}`);
+
+  return {
+    walletBalanceQAR: walletBalanceFromApiQAR,
+    appliedAmountQAR,
+    remainingAmountQAR,
+    removedSuccessfully: true,
+    skipped: false,
+  };
+}
+
+function maskCardTail(cardNumber) {
+  const str = String(cardNumber || "");
+  return str.length > 4 ? `****${str.slice(-4)}` : "****";
+}
+
+function extractGiftCardBalanceCents(balanceJson) {
+  const data = balanceJson?.data;
+  if (!data || typeof data !== "object") return 0;
+  const rawCents =
+    data.balance_in_cents ??
+    data.available_balance_in_cents ??
+    data.balance_amount;
+  if (rawCents !== undefined && rawCents !== null) {
+    return Number(rawCents);
+  }
+  const rawQar = data.balance ?? data.gift_card_balance;
+  if (rawQar !== undefined && rawQar !== null) {
+    return Math.round(Number(rawQar) * 100);
+  }
+  return 0;
+}
+
+/**
+ * Resolves and validates a funded partial-balance Gift Card for TC_08 using:
+ * 1) GET /gift-cards/send-received + GET /gift-cards/{cardNumber}/balance
+ * 2) Optional env credentials (TEST_GIFT_CARD_NUMBER / TEST_GIFT_CARD_PIN) + balance check
+ * Fails with a clear test-data blocker if no funded partial card (0 < balance < grandTotalQAR) exists.
+ * Never logs full card numbers, PINs, or tokens.
+ */
+async function resolveEligiblePartialGiftCardNewBackend({
+  request,
+  bearerToken,
+  grandTotalQAR,
+}) {
+  const listRes = await newBackendGet("/gift-cards/send-received", {
+    headers: { Authorization: bearerToken },
+    requestContext: request,
+  });
+  expect(listRes.status()).toBe(200);
+
+  const listJson = await listRes.json();
+  expect(listJson?.success).toBe(true);
+  expect(Array.isArray(listJson?.data?.received)).toBe(true);
+
+  const receivedCards = listJson.data.received || [];
+  const totalCents = Math.round(grandTotalQAR * 100);
+  const candidates = [];
+
+  for (const card of receivedCards) {
+    const cardNumber = String(card?.card_number || "").trim();
+    if (!cardNumber) continue;
+
+    let balanceCents = Number(card?.balance_in_cents ?? 0);
+    const balRes = await newBackendGet(`/gift-cards/${cardNumber}/balance`, {
+      headers: { Authorization: bearerToken },
+      requestContext: request,
+    });
+    if (balRes.ok()) {
+      const balJson = await balRes.json().catch(() => null);
+      if (balJson?.success) {
+        const apiCents = extractGiftCardBalanceCents(balJson);
+        if (apiCents > 0) balanceCents = apiCents;
+      }
+    }
+
+    if (balanceCents > 0 && balanceCents < totalCents) {
+      candidates.push({
+        source: "received",
+        cardNumber,
+        cardPin: card?.pin ? String(card.pin) : "",
+        balanceCents,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.balanceCents - a.balanceCents);
+  if (candidates.length > 0) {
+    return candidates[0];
+  }
+
+  const envCardNumber = (process.env.TEST_GIFT_CARD_NUMBER || "").trim();
+  const envCardPin = (process.env.TEST_GIFT_CARD_PIN || "").trim();
+
+  if (envCardNumber && envCardPin) {
+    const envBalRes = await newBackendGet(`/gift-cards/${envCardNumber}/balance`, {
+      headers: { Authorization: bearerToken },
+      requestContext: request,
+    });
+    if (envBalRes.ok()) {
+      const envBalJson = await envBalRes.json().catch(() => null);
+      const envBalanceCents = envBalJson?.success
+        ? extractGiftCardBalanceCents(envBalJson)
+        : 0;
+      if (envBalanceCents > 0 && envBalanceCents < totalCents) {
+        return {
+          source: "env",
+          cardNumber: envCardNumber,
+          cardPin: envCardPin,
+          balanceCents: envBalanceCents,
+        };
+      }
+    }
+  }
+
+  throw new Error(
+    `Gift Card test-data blocker for TC_08: GET /gift-cards/send-received returned ${receivedCards.length} received card(s) with 0 eligible partial-balance card(s) (requires 0 < balance < ${CURRENCY} ${grandTotalQAR.toFixed(2)}), and no valid partial-balance TEST_GIFT_CARD_NUMBER/TEST_GIFT_CARD_PIN is configured in .env.`
+  );
+}
+
+/**
+ * Executes TC_08 New Backend v3 Gift Card + Credit Card combined payment flow without
+ * modifying shared legacy helpers or submitting a real payment.
+ */
+export async function applyPartialGiftCardNewBackend({
+  page,
+  request,
+  reservationId,
+  paymentSidePanel,
+  grandTotalQAR,
+  authToken = null,
+}) {
+  if (!reservationId) {
+    throw new Error("reservationId is required for New Backend Gift Card flow");
+  }
+  if (typeof grandTotalQAR !== "number" || Number.isNaN(grandTotalQAR) || grandTotalQAR <= 0) {
+    throw new Error(`Invalid grandTotalQAR: ${grandTotalQAR}`);
+  }
+
+  console.log("\n=== New Backend Partial Gift Card + Credit Card Flow ===");
+
+  const bearerToken =
+    authToken && typeof authToken === "string"
+      ? authToken.startsWith("Bearer ")
+        ? authToken
+        : `Bearer ${authToken}`
+      : await getAuthenticatedCustomerTokenNewBackend(page, request);
+
+  const giftCardTab = page
+    .locator("div")
+    .filter({ hasText: /^Gift Cards$/ })
+    .first();
+  await expect(giftCardTab).toBeVisible({ timeout: 10000 });
+  await giftCardTab.click();
+
+  const selectedCard = await resolveEligiblePartialGiftCardNewBackend({
+    request,
+    bearerToken,
+    grandTotalQAR,
+  });
+
+  console.log(
+    `✓ Selected eligible partial Gift Card (${selectedCard.source}, ${maskCardTail(
+      selectedCard.cardNumber
+    )}, balance: ${CURRENCY} ${(selectedCard.balanceCents / 100).toFixed(2)})`
+  );
+
+  const applyResponsePromise = page.waitForResponse(
+    (res) =>
+      res.url().includes("/gift-cards/apply") &&
+      res.request().method() === "POST"
+  );
+
+  if (selectedCard.source === "received") {
+    const cardContainer = page
+      .locator("span", { hasText: selectedCard.cardNumber })
+      .locator('xpath=ancestor::div[contains(@class,"absolute")]')
+      .first();
+    await expect(cardContainer).toBeVisible({ timeout: 10000 });
+    await cardContainer.getByRole("button", { name: /^Redeem$/ }).click();
+  } else {
+    const useDifferentBtn = page.getByRole("button", {
+      name: /Use a Different Gift Card/i,
+    });
+    if (await useDifferentBtn.isVisible().catch(() => false)) {
+      await useDifferentBtn.click();
+    }
+
+    const cardNumberInput = page.getByPlaceholder("Enter your card number");
+    const cardPinInput = page.getByPlaceholder("Enter your pin");
+    await expect(cardNumberInput).toBeVisible({ timeout: 10000 });
+    await expect(cardPinInput).toBeVisible({ timeout: 10000 });
+
+    await cardNumberInput.fill(selectedCard.cardNumber);
+    await cardPinInput.fill(selectedCard.cardPin);
+    await page.getByRole("button", { name: /^Submit$/i }).click();
+  }
+
+  const applyResponse = await applyResponsePromise;
+  expect(applyResponse.status()).toBe(200);
+
+  const applyReqPayload = applyResponse.request().postDataJSON();
+  expect(applyReqPayload?.reservation_id).toBe(reservationId);
+  expect(String(applyReqPayload?.card_number || "")).toBe(selectedCard.cardNumber);
+  expect(String(applyReqPayload?.card_pin || "").length).toBeGreaterThan(0);
+
+  const applyJson = await applyResponse.json();
+  expect(applyJson?.success).toBe(true);
+
+  const applyData = applyJson?.data || {};
+  const rawAppliedCents =
+    applyData.applied_gift_card_amount ??
+    applyData.points_applied ??
+    applyData.total_discount;
+
+  if (rawAppliedCents === undefined || rawAppliedCents === null) {
+    throw new Error(
+      "POST /gift-cards/apply response missing applied_gift_card_amount / points_applied / total_discount"
+    );
+  }
+
+  const appliedCents = Number(rawAppliedCents);
+  expect(appliedCents).toBeGreaterThan(0);
+
+  const appliedAmountQAR = Number((appliedCents / 100).toFixed(2));
+  const remainingAmountQAR = Number((grandTotalQAR - appliedAmountQAR).toFixed(2));
+  expect(remainingAmountQAR).toBeGreaterThan(0);
+
+  if (applyData.updated_price !== undefined && applyData.updated_price !== null) {
+    expect(Number(applyData.updated_price) / 100).toBeCloseTo(remainingAmountQAR, 2);
+  }
+
+  const appliedButton = page.getByRole("button", { name: /^Applied$/ }).first();
+  await expect(appliedButton).toBeVisible({ timeout: 10000 });
+  await expect(appliedButton).toBeDisabled();
+
+  console.log(
+    `✅ Gift Card applied (${CURRENCY} ${appliedAmountQAR.toFixed(
+      2
+    )}); remaining payable: ${CURRENCY} ${remainingAmountQAR.toFixed(2)}`
+  );
+
+  // Verify payment summary side panel Gift Card Discount & updated Total Price
+  const gcDiscountLabel = paymentSidePanel.getByText("Gift Card Discount", {
+    exact: true,
+  });
+  await expect(gcDiscountLabel).toBeVisible({ timeout: 10000 });
+
+  const gcDiscountRow = gcDiscountLabel.locator("xpath=ancestor::div[1]");
+  const gcDiscountText = (
+    await gcDiscountRow.getByText(new RegExp(`-\\s*${ESCAPED_CURRENCY}`, "i")).textContent()
+  )?.trim();
+  const gcDiscountMatch = gcDiscountText?.match(
+    new RegExp(`-\\s*${ESCAPED_CURRENCY}\\s*([\\d,.]+)`, "i")
+  );
+  expect(gcDiscountMatch).toBeTruthy();
+  const uiGiftCardDiscountQAR = parseFloat(gcDiscountMatch[1].replace(/,/g, ""));
+  expect(uiGiftCardDiscountQAR).toBeCloseTo(appliedAmountQAR, 2);
+
+  const totalPriceLabel = paymentSidePanel.getByText("Total Price", { exact: true });
+  await expect(totalPriceLabel).toBeVisible({ timeout: 10000 });
+  const totalPriceRow = totalPriceLabel.locator("xpath=ancestor::div[1]");
+  await expect(
+    totalPriceRow.getByText(buildQarAmountRegex(remainingAmountQAR)).last()
+  ).toBeVisible({ timeout: 10000 });
+
+  // Switch to Credit Card tab and validate card form without clicking Pay
+  const creditCardOption = page
+    .locator("div")
+    .filter({ hasText: /^Credit Card$/ })
+    .first();
+  await expect(creditCardOption).toBeVisible({ timeout: 10000 });
+  await expect(creditCardOption).toBeEnabled();
+  await creditCardOption.click();
+
+  await completePayment(page);
+
+  // Release applied gift card hold on test reservation cleanly via POST /gift-cards/remove
+  const removeRes = await newBackendPost(
+    "/gift-cards/remove",
+    {
+      reservation_id: reservationId,
+      card_number: selectedCard.cardNumber,
+    },
+    {
+      headers: { Authorization: bearerToken },
+      requestContext: request,
+    }
+  );
+  expect(removeRes.status()).toBe(200);
+  const removeJson = await removeRes.json();
+  expect(removeJson?.success).toBe(true);
+
+  return {
+    cardSource: selectedCard.source,
+    cardMasked: maskCardTail(selectedCard.cardNumber),
+    appliedAmountQAR,
+    remainingAmountQAR,
+  };
+}
+
+/**
+ * Selects `seatCount` available seats from a single eligible area/category using the New Backend
+ * v3 seat-layout API for TC_04 (CBQ Bank Offer requires >=2 seats in the same category/class).
+ * Kept separate from `selectSeatsNewBackend` so TC_02/TC_07/TC_08/TC_09 are unaffected.
+ */
+export async function selectSeatsSameAreaNewBackend(
+  page,
+  request,
+  cinemaId,
+  sessionId,
+  { seatCount = 4, screenIndicatorTimeout = 185000 } = {}
+) {
+  await page.waitForCloudflareClear?.();
+
+  const seatLayoutResponse = await newBackendGet(
+    `/cinemas/${cinemaId}/sessions/${sessionId}/seat-layout`,
+    {
+      params: {
+        country_id: NEW_BACKEND_COUNTRY_ID,
+        channel: "web",
+      },
+      requestContext: request,
+    }
+  );
+
+  if (!seatLayoutResponse.ok()) {
+    throw new Error(
+      `New Backend seat-layout failed (${seatLayoutResponse.status()}) for cinema=${cinemaId}, session=${sessionId}`
+    );
+  }
+
+  const seatLayoutData = await seatLayoutResponse.json();
+  const layout = seatLayoutData.data;
+  const areas = Array.isArray(layout?.areas) ? layout.areas : [];
+  if (!areas.length) {
+    throw new Error(
+      `No seat areas returned by New Backend seat-layout for cinema=${cinemaId}, session=${sessionId}`
+    );
+  }
+
+  await expect(page.getByRole("img", { name: "Screen Indicator" })).toBeVisible({
+    timeout: screenIndicatorTimeout,
+  });
+
+  const areaAvailability = [];
+  let chosenArea = null;
+  let chosenCandidates = [];
+
+  for (const area of areas) {
+    const areaRows = Array.isArray(area.row) ? area.row : [];
+    const candidates = [];
+
+    for (const rowObj of areaRows) {
+      if (candidates.length >= seatCount) break;
+      const rowName = String(rowObj?.name || "").trim();
+      if (!rowName) continue;
+
+      const rowSeatLocators = await page
+        .locator(
+          `xpath=//div[contains(@class,"flex")][./preceding-sibling::div[1]/span[normalize-space()="${rowName}"]]//div[contains(@class,"cursor-pointer")][./span[normalize-space()!=""]]`
+        )
+        .all();
+
+      for (const seatLocator of rowSeatLocators) {
+        if (candidates.length >= seatCount) break;
+        const seatNumber = (await seatLocator.locator("span").innerText()).trim();
+        if (!seatNumber) continue;
+        candidates.push({
+          rowName,
+          seatNumber,
+          fullSeatName: `${rowName}${seatNumber}`,
+          seatLocator,
+        });
+      }
+    }
+
+    areaAvailability.push(`${area.name || "Unknown"}:${candidates.length}`);
+    if (candidates.length >= seatCount) {
+      chosenArea = area;
+      chosenCandidates = candidates.slice(0, seatCount);
+      break;
+    }
+  }
+
+  if (!chosenArea || chosenCandidates.length < seatCount) {
+    throw new Error(
+      `TC_04 Seat Blocker: No single area/category has ${seatCount} available seats (cinema=${cinemaId}, session=${sessionId}). Found per area: [${areaAvailability.join(", ")}]`
+    );
+  }
+
+  const selectedSeats = [];
+  const seatPriceMap = new Map();
+  const unitPriceQAR = Number(chosenArea.priceInCents || 0) / 100;
+  const areaCategoryCode =
+    chosenArea.areaCategoryCode || chosenArea.AreaCategoryCode || "";
+
+  for (const item of chosenCandidates) {
+    await item.seatLocator.scrollIntoViewIfNeeded();
+    await item.seatLocator.click();
+    selectedSeats.push(item.fullSeatName);
+    seatPriceMap.set(item.fullSeatName, {
+      price: unitPriceQAR,
+      areaName: chosenArea.name,
+      areaCategoryCode,
+      ticketDescription: chosenArea.ticketDescription,
+    });
+  }
+
+  const totalTicketPrice = Number((unitPriceQAR * selectedSeats.length).toFixed(2));
+  const rowOrder = [...(chosenArea.row || [])]
+    .sort((a, b) => (a.rowIndex ?? 0) - (b.rowIndex ?? 0))
+    .map((r) => r.name);
+
+  console.log(
+    `✓ Selected ${selectedSeats.length} seats in same area "${chosenArea.name}": ${selectedSeats.join(", ")} (Total: ${CURRENCY} ${totalTicketPrice.toFixed(2)})`
+  );
+
+  return {
+    selectedSeats,
+    seatPriceMap,
+    totalTicketPrice,
+    areaName: chosenArea.name,
+    areaCategoryCode,
+    rowOrder,
+    layout,
   };
 }
