@@ -1979,6 +1979,323 @@ export async function setupTest(page, request) {
  * @param {import('@playwright/test').APIRequestContext} request
  * @returns {Promise<Array<Object>>}
  */
+const NO_SHOWTIME_MESSAGE = "Booking for this movie will open soon";
+
+function parseIsoDateLocal(isoDateStr) {
+  const match = String(isoDateStr || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(isoDateStr);
+}
+
+function formatDateChipLabel(selectedDateStr) {
+  const selectedDate = parseIsoDateLocal(selectedDateStr);
+  const today = new Date();
+  if (selectedDate.toDateString() === today.toDateString()) {
+    return "Today";
+  }
+  return `${
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][selectedDate.getDay()]
+  }${selectedDate.getDate()}/`;
+}
+
+/**
+ * Extracts and normalizes available movie languages from New Backend movie metadata.
+ * Preserves API order so index 0 matches the frontend's default language selection.
+ * @param {Object} movie
+ * @returns {Array<{lang_id: number, lang_name: string, raw_lang_name: string, lang_name_ar: string}>}
+ */
+export function getMovieAvailableLanguages(movie) {
+  const rawList = [];
+  if (Array.isArray(movie?.languages) && movie.languages.length > 0) {
+    rawList.push(...movie.languages);
+  } else if (movie?.language?.lang_id !== undefined && movie?.language?.lang_id !== null) {
+    rawList.push(movie.language);
+  }
+
+  const seen = new Set();
+  const normalized = [];
+  for (const item of rawList) {
+    if (!item || item.lang_id === undefined || item.lang_id === null) continue;
+    const key = String(item.lang_id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push({
+      lang_id: Number(item.lang_id),
+      lang_name: String(item.lang_name || "").trim(),
+      raw_lang_name: String(item.lang_name || ""),
+      lang_name_ar: String(item.lang_name_ar || "").trim(),
+    });
+  }
+  return normalized;
+}
+
+function resolveTargetLanguageFromMovie(movie, targetLanguage) {
+  const availableLanguages = getMovieAvailableLanguages(movie);
+  if (!availableLanguages.length) {
+    throw new Error(`Movie "${movie?.movie_title || movie?.movie_id}" has no language metadata.`);
+  }
+
+  if (targetLanguage === undefined || targetLanguage === null || targetLanguage === "") {
+    return availableLanguages[0];
+  }
+
+  if (typeof targetLanguage === "object") {
+    if (targetLanguage.lang_id !== undefined && targetLanguage.lang_id !== null) {
+      const byId = availableLanguages.find(
+        (l) => String(l.lang_id) === String(targetLanguage.lang_id)
+      );
+      if (byId) return byId;
+    }
+    if (targetLanguage.lang_name) {
+      const targetName = String(targetLanguage.lang_name).trim().toLowerCase();
+      const byName = availableLanguages.find(
+        (l) => l.lang_name.toLowerCase() === targetName
+      );
+      if (byName) return byName;
+    }
+  } else if (typeof targetLanguage === "number" || /^\d+$/.test(String(targetLanguage).trim())) {
+    const byId = availableLanguages.find(
+      (l) => String(l.lang_id) === String(targetLanguage).trim()
+    );
+    if (byId) return byId;
+  } else {
+    const targetName = String(targetLanguage).trim().toLowerCase();
+    const byName = availableLanguages.find(
+      (l) => l.lang_name.toLowerCase() === targetName
+    );
+    if (byName) return byName;
+  }
+
+  throw new Error(
+    `Requested language (${JSON.stringify(targetLanguage)}) is not available for movie "${
+      movie?.movie_title || movie?.movie_id
+    }". Available: ${availableLanguages.map((l) => `${l.lang_name} (${l.lang_id})`).join(", ")}`
+  );
+}
+
+/**
+ * Reads rendered language pills (`button[aria-pressed]`) and URL `languageId` on the movie detail page,
+ * mapping them back to the authoritative `lang_id` from New Backend movie metadata.
+ * @param {import('@playwright/test').Page} page
+ * @param {Object} movie
+ */
+export async function getMovieLanguageSelectionState(page, movie) {
+  const availableLanguages = getMovieAvailableLanguages(movie);
+  const langPills = page.locator("button[aria-pressed]");
+
+  await langPills.first().waitFor({ state: "visible", timeout: 10000 }).catch(() => {});
+
+  const uiButtons = await langPills.evaluateAll((els) =>
+    els.map((el) => ({
+      text: (el.innerText || "").trim(),
+      pressed: el.getAttribute("aria-pressed") === "true",
+    }))
+  );
+
+  let urlLangId = null;
+  try {
+    const parsedUrl = new URL(page.url());
+    const rawParam = parsedUrl.searchParams.get("languageId");
+    if (rawParam && /^\d+$/.test(rawParam)) {
+      urlLangId = Number(rawParam);
+    }
+  } catch {
+    // Ignore malformed URL
+  }
+
+  const pressedUi = uiButtons.find((b) => b.pressed);
+
+  let selectedLanguage = null;
+  if (urlLangId !== null) {
+    selectedLanguage =
+      availableLanguages.find((l) => String(l.lang_id) === String(urlLangId)) || null;
+  }
+  if (!selectedLanguage && pressedUi) {
+    selectedLanguage =
+      availableLanguages.find(
+        (l) => l.lang_name.toLowerCase() === pressedUi.text.toLowerCase()
+      ) || null;
+  }
+  if (!selectedLanguage && availableLanguages.length > 0) {
+    selectedLanguage = availableLanguages[0];
+  }
+
+  return {
+    availableLanguages,
+    uiButtons,
+    urlLangId,
+    selectedLanguage,
+    selectedLanguageId: selectedLanguage?.lang_id ?? urlLangId ?? null,
+    selectedLanguageName: selectedLanguage?.lang_name ?? pressedUi?.text ?? null,
+  };
+}
+
+/**
+ * Selects a target language pill on the movie detail page and waits for the frontend
+ * to update `aria-pressed`, URL `languageId`, and `available-dates` for that `language_id`.
+ * @param {import('@playwright/test').Page} page
+ * @param {Object} movie
+ * @param {number|string|Object} targetLanguage
+ */
+export async function selectMovieLanguage(page, movie, targetLanguage) {
+  const targetLang = resolveTargetLanguageFromMovie(movie, targetLanguage);
+  const currentState = await getMovieLanguageSelectionState(page, movie);
+
+  if (
+    currentState.selectedLanguageId !== null &&
+    String(currentState.selectedLanguageId) === String(targetLang.lang_id)
+  ) {
+    console.log(
+      `[LANGUAGE] Selected language already active: ${targetLang.lang_name} (ID: ${targetLang.lang_id})`
+    );
+    return targetLang;
+  }
+
+  const langButton = page
+    .locator("button[aria-pressed]")
+    .filter({ hasText: new RegExp(`^\\s*${escapeRegExp(targetLang.lang_name)}\\s*$`, "i") })
+    .first();
+
+  await expect(langButton).toBeVisible({ timeout: 10000 });
+
+  const movieId = movie?.movie_id;
+  const datesResponsePromise = movieId
+    ? page
+        .waitForResponse(
+          (res) =>
+            res.url().includes(`/api/movies/${movieId}/available-dates`) &&
+            res.url().includes(`language_id=${targetLang.lang_id}`) &&
+            res.status() === 200,
+          { timeout: 15000 }
+        )
+        .catch(() => null)
+    : Promise.resolve(null);
+
+  await langButton.scrollIntoViewIfNeeded();
+  await langButton.click();
+
+  await expect(langButton).toHaveAttribute("aria-pressed", "true", { timeout: 10000 });
+  await expect
+    .poll(
+      () => {
+        try {
+          return new URL(page.url()).searchParams.get("languageId");
+        } catch {
+          return null;
+        }
+      },
+      { timeout: 10000 }
+    )
+    .toBe(String(targetLang.lang_id));
+
+  await datesResponsePromise;
+
+  console.log(
+    `[LANGUAGE] Switched language to: ${targetLang.lang_name} (ID: ${targetLang.lang_id})`
+  );
+  return targetLang;
+}
+
+/**
+ * Verifies the exact UAT no-showtime message ("Booking for this movie will open soon")
+ * and "Go Back" button are visible on the movie detail page.
+ * @param {import('@playwright/test').Page} page
+ */
+export async function verifyNoShowtimeMessage(page) {
+  const msgLocator = page.getByText(NO_SHOWTIME_MESSAGE, { exact: true });
+  await expect(msgLocator).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("button", { name: "Go Back", exact: true })).toBeVisible({
+    timeout: 10000,
+  });
+}
+
+/**
+ * Fetches available dates for a movie and language ID from the New Backend.
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} movieId
+ * @param {number|string|null} languageId
+ */
+export async function fetchAvailableDatesNewBackend(request, movieId, languageId = null) {
+  const params = {
+    country_id: NEW_BACKEND_COUNTRY_ID,
+    channel: "web",
+  };
+  if (languageId !== undefined && languageId !== null && languageId !== "") {
+    params.language_id = languageId;
+  }
+
+  const datesRes = await newBackendGet(`/movies/${movieId}/available-dates`, {
+    params,
+    requestContext: request,
+  });
+  if (!datesRes.ok()) {
+    throw new Error(
+      `New Backend /movies/${movieId}/available-dates failed with status ${datesRes.status()}`
+    );
+  }
+  const datesData = await datesRes.json();
+  return datesData.data?.available_dates || [];
+}
+
+/**
+ * Fetches sessions for a specific movie, date, and language ID from the New Backend,
+ * and validates that returned sessions belong to the requested language ID.
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {number|string} movieId
+ * @param {string} dateStr
+ * @param {number|string|null} languageId
+ */
+export async function fetchSessionsByDateNewBackend(request, movieId, dateStr, languageId = null) {
+  const params = {
+    country_id: NEW_BACKEND_COUNTRY_ID,
+    channel: "web",
+  };
+  if (languageId !== undefined && languageId !== null && languageId !== "") {
+    params.language_id = languageId;
+  }
+
+  const sessionsRes = await newBackendGet(
+    `/movies/${movieId}/sessions/by-date/${dateStr}`,
+    {
+      params,
+      requestContext: request,
+    }
+  );
+  if (!sessionsRes.ok()) {
+    throw new Error(
+      `New Backend /movies/${movieId}/sessions/by-date/${dateStr} failed with status ${sessionsRes.status()}`
+    );
+  }
+
+  const sessionsData = await sessionsRes.json();
+  const rawSessionsByCinema = sessionsData.data?.sessions?.[dateStr] || {};
+
+  if (languageId === undefined || languageId === null || languageId === "") {
+    return rawSessionsByCinema;
+  }
+
+  const filteredByCinema = {};
+  for (const [cinemaName, sessionsList] of Object.entries(rawSessionsByCinema)) {
+    if (!Array.isArray(sessionsList)) continue;
+    const matching = sessionsList.filter((s) => {
+      const sLangId = s?.language?.lang_id;
+      if (sLangId === undefined || sLangId === null) return true;
+      return String(sLangId) === String(languageId);
+    });
+    if (matching.length > 0) {
+      filteredByCinema[cinemaName] = matching;
+    }
+  }
+  return filteredByCinema;
+}
+
+/**
+ * Fetches movies from the New Backend (/movies) including language metadata.
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @returns {Promise<Array<Object>>}
+ */
 export async function fetchMoviesFromNewBackend(request) {
   const response = await newBackendGet("/movies", {
     params: {
@@ -1999,6 +2316,9 @@ export async function fetchMoviesFromNewBackend(request) {
       movie_id: m.movie_id,
       movie_slug: m.movie_slug,
       movie_genre: m.movie_genre,
+      language: m.language || null,
+      languages: Array.isArray(m.languages) ? m.languages : [],
+      subtitle_language: m.subtitle_language || null,
     })) || []
   );
 }
@@ -2075,7 +2395,8 @@ export async function getMovieDetailsNewBackend(page, request, selectedMovie) {
 }
 
 /**
- * Verifies the movie details page UI against New Backend movie metadata.
+ * Verifies the movie details page UI against New Backend movie metadata,
+ * including available language pills and the default selected language.
  * @param {import('@playwright/test').Page} page
  * @param {Object} movie
  */
@@ -2099,119 +2420,311 @@ export async function verifyMovieDetailsPageNewBackend(page, movie) {
     page.getByText(`Release Date: ${releaseDateFormatted}`)
   ).toBeVisible();
 
+  const langState = await getMovieLanguageSelectionState(page, movie);
+  console.log(`[LANGUAGE] Movie: ${movie.movie_title}`);
+  console.log(
+    `[LANGUAGE] Available languages: ${langState.availableLanguages
+      .map((l) => `${l.lang_name} (${l.lang_id})`)
+      .join(", ")}`
+  );
+  console.log(
+    `[LANGUAGE] Default selected language: ${langState.selectedLanguageName} (ID: ${langState.selectedLanguageId})`
+  );
+
+  for (const lang of langState.availableLanguages) {
+    if (!lang.lang_name) continue;
+    await expect(
+      page
+        .locator("button[aria-pressed]")
+        .filter({ hasText: new RegExp(`^\\s*${escapeRegExp(lang.lang_name)}\\s*$`, "i") })
+        .first()
+    ).toBeVisible();
+  }
+
   await page.getByRole("button", { name: "Movie Details" }).click();
   await expect(page.getByText("About the Movie")).toBeVisible();
-  await page
-    .locator("div")
-    .filter({ hasText: /^Timing$/ })
-    .nth(1)
-    .click();
+
+  const timingFilter = page.locator("div").filter({ hasText: /^Timing$/ }).nth(1);
+  const noShowtimeBanner = page.getByText(NO_SHOWTIME_MESSAGE, { exact: true });
+  const firstShowtime = page.getByText(/^\d{1,2}:\d{2}\s*(AM|PM)$/i).first();
+  const noFilteredSessions = page.getByText("No Sessions Based on Your Filters", { exact: true });
+
+  await Promise.race([
+    noShowtimeBanner.waitFor({ state: "visible", timeout: 12000 }).catch(() => null),
+    firstShowtime.waitFor({ state: "visible", timeout: 12000 }).catch(() => null),
+    noFilteredSessions.waitFor({ state: "visible", timeout: 12000 }).catch(() => null),
+  ]);
+
+  if (
+    !(await noShowtimeBanner.isVisible().catch(() => false)) &&
+    (await timingFilter.isVisible().catch(() => false))
+  ) {
+    await timingFilter.click();
+  }
+}
+
+async function resolveLanguageSessionSelection(request, movieId, languageId) {
+  const dates = await fetchAvailableDatesNewBackend(request, movieId, languageId);
+  if (!dates.length) {
+    return { dates: [], selectedDateStr: null, sessionsByCinema: {}, sessionCount: 0 };
+  }
+
+  const orderedDates = [];
+  const wednesdayDate = dates.find((d) => parseIsoDateLocal(d).getDay() === 3);
+  if (wednesdayDate) orderedDates.push(wednesdayDate);
+  for (const d of dates) {
+    if (d !== wednesdayDate) orderedDates.push(d);
+  }
+
+  for (const dateStr of orderedDates) {
+    const sessionsByCinema = await fetchSessionsByDateNewBackend(
+      request,
+      movieId,
+      dateStr,
+      languageId
+    );
+    const totalCount = Object.values(sessionsByCinema).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.filter((s) => !s.sessionDisabled).length : 0),
+      0
+    );
+    if (totalCount > 0) {
+      return {
+        dates,
+        selectedDateStr: dateStr,
+        sessionsByCinema,
+        sessionCount: totalCount,
+      };
+    }
+  }
+
+  return { dates, selectedDateStr: orderedDates[0], sessionsByCinema: {}, sessionCount: 0 };
+}
+
+async function pickVisibleSessionFromCinemaMap(page, sessionsByCinema) {
+  const candidates = [];
+  for (const [cinemaName, sessionsList] of Object.entries(sessionsByCinema)) {
+    if (!Array.isArray(sessionsList)) continue;
+    for (const s of sessionsList) {
+      if (!s || s.sessionDisabled) continue;
+      const is2D = (s.experience_name || s.experience || "").toLowerCase().includes("2d");
+      candidates.push({ cinemaName, session: s, is2D });
+    }
+  }
+
+  candidates.sort((a, b) => Number(b.is2D) - Number(a.is2D));
+
+  for (const cand of candidates) {
+    const { cinemaName, session } = cand;
+    const cinemaSection = cinemaName
+      ? page
+          .locator("div")
+          .filter({ hasText: new RegExp(`^${escapeRegExp(cinemaName)}$`) })
+          .first()
+      : null;
+    const showtimeScoped = cinemaSection
+      ? cinemaSection.locator("xpath=ancestor::div[2]").getByText(session.show_time).first()
+      : null;
+
+    if (showtimeScoped && (await showtimeScoped.isVisible().catch(() => false))) {
+      return {
+        pickedSession: session,
+        pickedCinemaName: cinemaName,
+        pickedExperienceName: session.experience_name || session.experience || "",
+        locator: showtimeScoped,
+      };
+    }
+
+    const fallbackLocator = page.getByText(session.show_time).first();
+    if (await fallbackLocator.isVisible().catch(() => false)) {
+      return {
+        pickedSession: session,
+        pickedCinemaName: cinemaName,
+        pickedExperienceName: session.experience_name || session.experience || "",
+        locator: fallbackLocator,
+      };
+    }
+  }
+
+  return null;
 }
 
 /**
- * Selects an available date (preferring Wednesday) and an enabled 2D showtime via New Backend APIs.
+ * Selects an available date and enabled showtime for the movie's active (or requested)
+ * language ID via New Backend APIs, verifying no-showtime handling when a language has no sessions.
  * @param {import('@playwright/test').Page} page
  * @param {import('@playwright/test').APIRequestContext} request
  * @param {number|string} movieId
+ * @param {{movie?: Object, targetLanguage?: number|string|Object, allowLanguageFallback?: boolean, returnOnNoShowtime?: boolean}} [options={}]
  */
-export async function dynamicBookingNewBackend(page, request, movieId) {
-  const datesRes = await newBackendGet(`/movies/${movieId}/available-dates`, {
-    params: {
-      country_id: NEW_BACKEND_COUNTRY_ID,
-      channel: "web",
-    },
-    requestContext: request,
-  });
-  if (!datesRes.ok()) {
-    throw new Error(`New Backend /movies/${movieId}/available-dates failed with status ${datesRes.status()}`);
-  }
-  const datesData = await datesRes.json();
-  const dates = datesData.data?.available_dates || [];
-  if (!dates.length) {
-    throw new Error(`No available dates returned for movie ${movieId}`);
+export async function dynamicBookingNewBackend(page, request, movieId, options = {}) {
+  const {
+    movie: providedMovie = null,
+    targetLanguage = null,
+    allowLanguageFallback = targetLanguage === null || targetLanguage === undefined,
+    returnOnNoShowtime = false,
+  } = options;
+
+  let movie = providedMovie;
+  if (!movie) {
+    const det = await getMovieDetailsNewBackend(page, request, { movie_id: movieId });
+    movie = det.movie;
   }
 
-  const selectedDateStr = dates.find((date) => new Date(date).getDay() === 3) || dates[0];
+  const langState = await getMovieLanguageSelectionState(page, movie);
+  let activeLang = langState.selectedLanguage;
 
-  const sessionsRes = await newBackendGet(`/movies/${movieId}/sessions/by-date/${selectedDateStr}`, {
-    params: {
-      country_id: NEW_BACKEND_COUNTRY_ID,
-      channel: "web",
-    },
-    requestContext: request,
-  });
-  if (!sessionsRes.ok()) {
+  if (targetLanguage !== null && targetLanguage !== undefined && targetLanguage !== "") {
+    activeLang = await selectMovieLanguage(page, movie, targetLanguage);
+  }
+
+  if (!activeLang) {
+    throw new Error(`Could not determine selected language ID for movie ${movieId}`);
+  }
+
+  console.log(`[LANGUAGE] Selected language ID: ${activeLang.lang_id} (${activeLang.lang_name})`);
+  console.log(`[SESSIONS] Fetching sessions for selected language`);
+
+  let resolved = await resolveLanguageSessionSelection(request, movieId, activeLang.lang_id);
+  console.log(`[SESSIONS] Available sessions: ${resolved.sessionCount}`);
+
+  if (resolved.sessionCount === 0) {
+    console.log(
+      `[SESSIONS] No sessions available for selected language (${activeLang.lang_name}, ID: ${activeLang.lang_id}).`
+    );
+
+    if (resolved.dates.length === 0) {
+      await verifyNoShowtimeMessage(page);
+      console.log(`[SESSIONS] Verified no-showtime message on movie detail page.`);
+    }
+
+    if (!allowLanguageFallback) {
+      const reason = `No sessions available for requested language ${activeLang.lang_name} (ID: ${activeLang.lang_id}) on movie ${movieId}.`;
+      console.log(`[BOOKING] Stopping before seat selection.`);
+      if (returnOnNoShowtime) {
+        return {
+          hasSessions: false,
+          noShowtimeVerified: resolved.dates.length === 0,
+          languageId: activeLang.lang_id,
+          languageName: activeLang.lang_name,
+          reason,
+        };
+      }
+      throw new Error(`[BOOKING] Stopping before seat selection. ${reason}`);
+    }
+
+    let fallbackMatched = null;
+    for (const candidate of langState.availableLanguages) {
+      if (String(candidate.lang_id) === String(activeLang.lang_id)) continue;
+      const candidateResolved = await resolveLanguageSessionSelection(
+        request,
+        movieId,
+        candidate.lang_id
+      );
+      if (candidateResolved.sessionCount > 0) {
+        fallbackMatched = { lang: candidate, resolved: candidateResolved };
+        break;
+      }
+    }
+
+    if (!fallbackMatched) {
+      const reason = `No sessions available across any language for movie ${movieId}.`;
+      console.log(`[BOOKING] Stopping before seat selection.`);
+      if (returnOnNoShowtime) {
+        return {
+          hasSessions: false,
+          noShowtimeVerified: resolved.dates.length === 0,
+          languageId: activeLang.lang_id,
+          languageName: activeLang.lang_name,
+          reason,
+        };
+      }
+      throw new Error(`[BOOKING] Stopping before seat selection. ${reason}`);
+    }
+
+    const originalLang = activeLang;
+    const fallbackReason =
+      resolved.dates.length === 0
+        ? `No available dates or sessions for ${originalLang.lang_name} (ID: ${originalLang.lang_id})`
+        : `No enabled sessions across available dates for ${originalLang.lang_name} (ID: ${originalLang.lang_id})`;
+
+    console.log(
+      `[LANGUAGE] Fallback switch | Original: ${originalLang.lang_name} (ID: ${originalLang.lang_id}) -> Fallback: ${fallbackMatched.lang.lang_name} (ID: ${fallbackMatched.lang.lang_id}) | Reason: ${fallbackReason}`
+    );
+
+    activeLang = await selectMovieLanguage(page, movie, fallbackMatched.lang);
+    resolved = fallbackMatched.resolved;
+    console.log(`[LANGUAGE] Selected language ID: ${activeLang.lang_id} (${activeLang.lang_name})`);
+    console.log(`[SESSIONS] Available sessions: ${resolved.sessionCount}`);
+  }
+
+  const selectedDateStr = resolved.selectedDateStr;
+  const formattedDate = formatDateChipLabel(selectedDateStr);
+
+  const dateChip = page.getByText(formattedDate).first();
+  await dateChip.waitFor({ state: "visible", timeout: 10000 });
+
+  const currentUrlDate = (() => {
+    try {
+      return new URL(page.url()).searchParams.get("date");
+    } catch {
+      return null;
+    }
+  })();
+
+  const dateSessionsPromise =
+    currentUrlDate !== selectedDateStr
+      ? page
+          .waitForResponse(
+            (res) =>
+              res.url().includes(`/api/movies/${movieId}/sessions/by-date/${selectedDateStr}`) &&
+              res.url().includes(`language_id=${activeLang.lang_id}`) &&
+              res.status() === 200,
+            { timeout: 12000 }
+          )
+          .catch(() => null)
+      : Promise.resolve(null);
+
+  await dateChip.click();
+  await dateSessionsPromise;
+
+  // Wait for showtimes for the clicked date to be visible
+  await page
+    .getByText(/^\d{1,2}:\d{2}\s*(AM|PM)$/i)
+    .first()
+    .waitFor({ state: "visible", timeout: 10000 })
+    .catch(() => {});
+
+  const picked = await pickVisibleSessionFromCinemaMap(page, resolved.sessionsByCinema);
+  if (!picked) {
     throw new Error(
-      `New Backend /movies/${movieId}/sessions/by-date/${selectedDateStr} failed with status ${sessionsRes.status()}`
+      `No visible enabled showtime found in UI for movie ${movieId}, language ${activeLang.lang_name} (${activeLang.lang_id}), date ${selectedDateStr}`
     );
   }
-  const sessionsData = await sessionsRes.json();
-  const sessionsByCinema = sessionsData.data?.sessions?.[selectedDateStr] || {};
 
-  let pickedSession = null;
-  let pickedCinemaName = null;
-  let pickedExperienceName = null;
-
-  for (const [cinemaName, sessionsList] of Object.entries(sessionsByCinema)) {
-    if (!Array.isArray(sessionsList)) continue;
-    const match2D = sessionsList.find(
-      (s) =>
-        !s.sessionDisabled &&
-        (s.experience_name || s.experience || "").toLowerCase().includes("2d")
+  const { pickedSession, pickedCinemaName, pickedExperienceName, locator } = picked;
+  if (
+    pickedSession.language?.lang_id !== undefined &&
+    pickedSession.language?.lang_id !== null &&
+    String(pickedSession.language.lang_id) !== String(activeLang.lang_id)
+  ) {
+    throw new Error(
+      `Selected session ${pickedSession.session_id} language (${pickedSession.language.lang_id}) does not match selected language (${activeLang.lang_id})`
     );
-    if (match2D) {
-      pickedSession = match2D;
-      pickedCinemaName = cinemaName;
-      pickedExperienceName = match2D.experience_name || match2D.experience || "";
-      break;
-    }
   }
 
-  if (!pickedSession) {
-    for (const [cinemaName, sessionsList] of Object.entries(sessionsByCinema)) {
-      if (!Array.isArray(sessionsList) || !sessionsList.length) continue;
-      pickedSession = sessionsList.find((s) => !s.sessionDisabled) || sessionsList[0];
-      pickedCinemaName = cinemaName;
-      pickedExperienceName = pickedSession.experience_name || pickedSession.experience || "";
-      break;
-    }
-  }
-
-  if (!pickedSession) {
-    throw new Error(`No sessions found for movie ${movieId} on ${selectedDateStr}`);
-  }
-
-  const selectedDate = new Date(selectedDateStr);
-  const today = new Date();
-  const formattedDate =
-    selectedDate.toDateString() === today.toDateString()
-      ? "Today"
-      : `${
-          ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][selectedDate.getDay()]
-        }${selectedDate.getDate()}/`;
-
-  await page.getByText(formattedDate).click();
-
-  const cinemaSection = pickedCinemaName
-    ? page.locator("div").filter({ hasText: new RegExp(`^${escapeRegExp(pickedCinemaName)}$`) }).first()
-    : null;
-  const showtimeScoped = cinemaSection
-    ? cinemaSection.locator("xpath=ancestor::div[2]").getByText(pickedSession.show_time).first()
-    : null;
-
-  if (showtimeScoped && (await showtimeScoped.isVisible().catch(() => false))) {
-    await showtimeScoped.click();
-  } else {
-    await page.getByText(pickedSession.show_time).first().click();
-  }
+  await locator.scrollIntoViewIfNeeded();
+  await locator.click();
 
   return {
+    hasSessions: true,
     selectedDate: selectedDateStr,
     showTime: pickedSession.show_time,
     sessionId: pickedSession.session_id,
     cinemaId: pickedSession.cinemaId ?? pickedSession.cinema_id ?? null,
     cinemaName: pickedCinemaName,
     experienceName: pickedExperienceName,
+    languageId: activeLang.lang_id,
+    languageName: activeLang.lang_name,
   };
 }
 
@@ -2220,7 +2733,8 @@ export async function dynamicBookingNewBackend(page, request, movieId) {
  * to seat-selection and confirms Age Restriction; if the login gate appears, signs in via UI.
  * @param {import('@playwright/test').Page} page
  */
-export async function authenticateAndConfirmAgeRatingNewBackend(page) {
+export async function authenticateAndConfirmAgeRatingNewBackend(page, options = {}) {
+  const { expectedLanguageId = null } = options;
   const emailInput = page.getByRole("textbox", { name: "Enter your email" });
   const seatSelectionRegex = /\/seat-selection\/cinema\/\d+\/session\/\d+/;
 
@@ -2245,6 +2759,12 @@ export async function authenticateAndConfirmAgeRatingNewBackend(page) {
     await page.waitForURL(seatSelectionRegex, { timeout: 20000 });
   }
 
+  if (expectedLanguageId !== undefined && expectedLanguageId !== null) {
+    const seatUrlLangId = new URL(page.url()).searchParams.get("languageId");
+    expect(seatUrlLangId).toBe(String(expectedLanguageId));
+    console.log(`[LANGUAGE] Preserved languageId=${seatUrlLangId} on seat-selection URL`);
+  }
+
   const confirmButton = page.getByRole("button", { name: "Confirm", exact: true });
   const ageRatingPopup = page
     .locator("div.fixed.inset-0")
@@ -2266,18 +2786,27 @@ export async function authenticateAndConfirmAgeRatingNewBackend(page) {
 
 /**
  * Fetches side-panel metadata from the New Backend (/cinemas/{cinemaId}/sessions/{sessionId}/side-panel).
+ * Passes `language_id` when provided, matching the frontend contract.
  * @param {import('@playwright/test').APIRequestContext} request
  * @param {number|string} cinemaId
  * @param {number|string} sessionId
+ * @param {{languageId?: number|string|null}|number|string|null} [options={}]
  */
-export async function getSidePanelDataNewBackend(request, cinemaId, sessionId) {
+export async function getSidePanelDataNewBackend(request, cinemaId, sessionId, options = {}) {
+  const languageId =
+    options !== null && typeof options === "object" ? options.languageId : options;
+  const params = {
+    country_id: NEW_BACKEND_COUNTRY_ID,
+    channel: "web",
+  };
+  if (languageId !== undefined && languageId !== null && languageId !== "") {
+    params.language_id = languageId;
+  }
+
   const sidePanelApi = await newBackendGet(
     `/cinemas/${cinemaId}/sessions/${sessionId}/side-panel`,
     {
-      params: {
-        country_id: NEW_BACKEND_COUNTRY_ID,
-        channel: "web",
-      },
+      params,
       requestContext: request,
     }
   );
@@ -2289,7 +2818,19 @@ export async function getSidePanelDataNewBackend(request, cinemaId, sessionId) {
   }
 
   const sidePanelApiData = await sidePanelApi.json();
-  return sidePanelApiData.data;
+  const data = sidePanelApiData.data;
+
+  if (
+    languageId !== undefined &&
+    languageId !== null &&
+    languageId !== "" &&
+    data?.movie?.language?.lang_id !== undefined &&
+    data?.movie?.language?.lang_id !== null
+  ) {
+    expect(String(data.movie.language.lang_id)).toBe(String(languageId));
+  }
+
+  return data;
 }
 
 /**
