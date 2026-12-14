@@ -3159,13 +3159,23 @@ function buildQarAmountRegex(amount) {
  * @returns {Promise<string>}
  */
 export async function getAuthenticatedCustomerTokenNewBackend(page, request) {
-  const cookies = await page.context().cookies().catch(() => []);
-  const tokenCookie = cookies.find(
-    (c) =>
-      ["user_token", "auth_token", "authorization_token"].includes(c.name) &&
-      c.value &&
-      c.value !== "true"
-  );
+  const targetUrl = /^https?:\/\//i.test(page.url()) ? page.url() : BASE_URL;
+  const cookies = await page.context().cookies(targetUrl).catch(() => []);
+  const tokenCookieNames = ["user_token", "auth_token", "authorization_token"];
+  let tokenCookie = null;
+  for (const name of tokenCookieNames) {
+    const matches = cookies
+      .filter((c) => c.name === name && c.value && c.value !== "true")
+      .sort(
+        (a, b) =>
+          (b.domain?.length || 0) - (a.domain?.length || 0) ||
+          (b.expires || 0) - (a.expires || 0)
+      );
+    if (matches.length > 0) {
+      tokenCookie = matches[0];
+      break;
+    }
+  }
   if (tokenCookie?.value) {
     return tokenCookie.value.startsWith("Bearer ")
       ? tokenCookie.value
