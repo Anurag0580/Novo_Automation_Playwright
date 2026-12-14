@@ -179,12 +179,30 @@ function waitUntilChallengeCleared(page: Page, testInfo: TestInfo): Promise<void
 // Session diagnostics (names / hosts / expiry only - cookie values are never printed)
 // ---------------------------------------------------------------------------------------------
 
+function getFrontendHostname(): string | null {
+  const raw = (process.env.FRONTEND_URL || process.env.PROD_FRONTEND_URL || '').trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 async function logSessionState(context: BrowserContext, label: string) {
   try {
     const cookies = await context.cookies();
+    const activeHost = getFrontendHostname();
     const pick = (name: string) =>
       cookies
-        .filter((c) => c.name === name && /novocinemas\.com$/.test(c.domain.replace(/^\./, '')))
+        .filter((c) => {
+          if (c.name !== name) return false;
+          const domain = c.domain.replace(/^\./, '').toLowerCase();
+          return (
+            (activeHost && (domain === activeHost || activeHost.endsWith(`.${domain}`))) ||
+            /(?:novocinemas\.com|nuviotech\.co)$/.test(domain)
+          );
+        })
         .map((c) => (c.expires > 0 ? new Date(c.expires * 1000).toISOString().slice(0, 16) : 'session'));
     const fmt = (name: string) => (pick(name).length ? `yes(exp ${pick(name).join(',')})` : 'NO');
     console.log(
@@ -236,15 +254,18 @@ export const test = base.extend<{ context: BrowserContext; page: Page }, WorkerF
   ],
 
   context: async ({ persistentContext }, use, testInfo) => {
-    await persistentContext.addCookies([
-      {
-        name: 'language',
-        value: 'en',
-        domain: '.qa.novocinemas.com',
-        path: '/',
-        secure: true,
-      },
-    ]);
+    const frontendHost = getFrontendHostname();
+    if (frontendHost) {
+      await persistentContext.addCookies([
+        {
+          name: 'language',
+          value: 'en',
+          domain: `.${frontendHost}`,
+          path: '/',
+          secure: true,
+        },
+      ]);
+    }
     await logSessionState(persistentContext, `test start: ${testInfo.title.slice(0, 40)}`);
     await use(persistentContext);
     await logSessionState(persistentContext, 'test end');

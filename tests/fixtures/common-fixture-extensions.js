@@ -1,4 +1,7 @@
+import { test } from '@playwright/test';
 import { closePosterIfVisible } from '../helpers/home_helpers.js';
+import { getCachedLegacyBackendUrl } from '../helpers/api/globalSettings.js';
+import { formatTestEnvironmentInfo } from '../helpers/envLogger.js';
 import {
   startTestApiTracking,
   getTestApiSummary,
@@ -93,10 +96,28 @@ export const commonFixtureExtensions = {
 
     startTestApiTracking(tcId, testInfo.title);
 
+    const resolvedLegacyUrl = getCachedLegacyBackendUrl();
+    const envInfo = formatTestEnvironmentInfo(resolvedLegacyUrl);
+
     console.log("\n==================================================");
     console.log(`🚀 ${tcId} STARTED`);
     console.log(`📝 ${testInfo.title}`);
+    for (const line of envInfo.consoleLines) {
+      console.log(line);
+    }
     console.log("==================================================\n");
+
+    await test.step(
+      `Environment: ${envInfo.details.environment} | Frontend: ${envInfo.details.frontendUrl}`,
+      async () => {
+        await testInfo
+          .attach('Environment Info', {
+            body: envInfo.attachmentText,
+            contentType: 'text/plain',
+          })
+          .catch(() => {});
+      }
+    );
 
     await use();
 

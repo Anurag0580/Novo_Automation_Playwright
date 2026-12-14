@@ -1,5 +1,10 @@
 import dotenv from "dotenv";
-import { sanitizeUrl, isTrustedLegacyBackendUrl } from "./globalSettings.js";
+import {
+  sanitizeUrl,
+  isTrustedLegacyBackendUrl,
+  getLegacyBackendUrl,
+  getCachedLegacyBackendUrl,
+} from "./globalSettings.js";
 import { trackAndLogVerificationApi } from "../apiTracker.js";
 
 dotenv.config();
@@ -20,14 +25,20 @@ dotenv.config();
  * @returns {URL} Safe Legacy Backend URL object
  */
 export function buildLegacyBackendUrl(endpoint, queryParams = {}, customBaseUrl = null) {
-  const base =
-    customBaseUrl ||
+  const envLegacyUrl =
     process.env.PROD_LEGACY_BACKEND_URL ||
     (process.env.PROD_BACKEND_URL
       ? (process.env.PROD_BACKEND_URL.endsWith("/api")
           ? process.env.PROD_BACKEND_URL
           : `${process.env.PROD_BACKEND_URL}/api`)
-      : "https://backend.novocinemas.com/api");
+      : null);
+
+  const base = customBaseUrl || getCachedLegacyBackendUrl() || envLegacyUrl;
+  if (!base) {
+    throw new Error(
+      "❌ Missing Legacy Backend base URL: call getLegacyBackendUrl() / getGlobalSettings() first or pass customBaseUrl"
+    );
+  }
 
   let baseParsed;
   try {
@@ -191,7 +202,8 @@ export async function legacyBackendRequest(endpoint, options = {}) {
     ...restOptions
   } = options;
 
-  const url = buildLegacyBackendUrl(endpoint, params, baseUrl);
+  const resolvedBaseUrl = baseUrl || (await getLegacyBackendUrl({ requestContext }));
+  const url = buildLegacyBackendUrl(endpoint, params, resolvedBaseUrl);
   const defaultHeaders = {
     Accept: "application/json, text/plain, */*",
     ...headers,

@@ -1,23 +1,23 @@
 // @ts-check
 import { defineConfig, devices } from '@playwright/test';
 import dotenv from 'dotenv';
+import { logStartupEnvironmentBanner } from './tests/helpers/envLogger.js';
 
 dotenv.config();
 
 // 🔒 Validate env early
-if (!process.env.PROD_FRONTEND_URL) {
-  throw new Error('❌ Missing required PROD_FRONTEND_URL in .env file');
+const frontendUrl = (process.env.FRONTEND_URL || process.env.PROD_FRONTEND_URL || '').trim();
+if (!frontendUrl) {
+  throw new Error('❌ Missing required FRONTEND_URL in .env file');
+}
+if (!process.env.PROD_NEW_BACKEND_URL || !process.env.PROD_NEW_BACKEND_URL.trim()) {
+  throw new Error('❌ Missing required PROD_NEW_BACKEND_URL in .env file');
 }
 if (!process.env.mx_token) {
   throw new Error('❌ Missing required mx_token in .env file');
 }
 
-process.env.PROD_NEW_BACKEND_URL =
-  process.env.PROD_NEW_BACKEND_URL || 'https://web-api.novocinemas.com/api/v3/external';
-process.env.PROD_LEGACY_BACKEND_URL =
-  process.env.PROD_LEGACY_BACKEND_URL || 'https://backend.novocinemas.com/api';
-process.env.PROD_BACKEND_URL =
-  process.env.PROD_BACKEND_URL || 'https://backend.novocinemas.com';
+logStartupEnvironmentBanner();
 
 export default defineConfig({
   testDir: './tests',
@@ -38,7 +38,7 @@ workers: 1,
   outputDir: 'test-results',
 
   use: {
-    baseURL: process.env.PROD_FRONTEND_URL,
+    baseURL: frontendUrl,
     viewport: { width: 1920, height: 1080 },
     actionTimeout: 15000,
     navigationTimeout: 30000,

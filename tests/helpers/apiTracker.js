@@ -1,4 +1,5 @@
 // tests/helpers/apiTracker.js
+import { getCachedLegacyBackendUrl } from "./api/globalSettings.js";
 
 /**
  * Tracks backend API calls per test case.
@@ -26,8 +27,10 @@ export function classifyBackendApi(url) {
     (process.env.PROD_NEW_BACKEND_URL &&
       urlStr.includes(process.env.PROD_NEW_BACKEND_URL));
 
+  const cachedLegacyUrl = getCachedLegacyBackendUrl();
   const isLegacyBackend =
     urlStr.includes("backend.novocinemas.com") ||
+    (cachedLegacyUrl && urlStr.includes(cachedLegacyUrl)) ||
     (process.env.PROD_LEGACY_BACKEND_URL &&
       urlStr.includes(process.env.PROD_LEGACY_BACKEND_URL)) ||
     (process.env.PROD_BACKEND_URL &&
