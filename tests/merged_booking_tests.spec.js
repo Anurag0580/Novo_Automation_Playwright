@@ -104,6 +104,23 @@ const HOME_URL_REGEX = new RegExp(
   `^${escapeRegExp(FRONTEND_ORIGIN)}(?:/home|/)?(?:[?#].*)?$`
 );
 const ESCAPED_CURRENCY = escapeRegExp(CURRENCY);
+
+/**
+ * Matches currency amounts rendered with or without trailing decimal zeros (e.g. QAR 84, QAR 84.5, QAR 84.00).
+ */
+function buildCurrencyAmountRegex(amount) {
+  const rounded = Number(Number(amount).toFixed(2));
+  let pattern;
+  if (Number.isInteger(rounded)) {
+    pattern = `${rounded}(?:\\.00)?`;
+  } else if (Number.isInteger(Number((rounded * 10).toFixed(6)))) {
+    pattern = `${rounded.toFixed(1).replace(".", "\\.")}0?`;
+  } else {
+    pattern = rounded.toFixed(2).replace(".", "\\.");
+  }
+  return new RegExp(`^${ESCAPED_CURRENCY}\\s*${pattern}$`, "i");
+}
+
 const skipToPaymentButtonName = new RegExp(
   `^Skip to Payment(?:\\s+${ESCAPED_CURRENCY}(?:\\s+\\d+(?:\\.\\d{1,2})?)?)?$`,
   "i"
@@ -344,15 +361,15 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     }
 
     // ================== TOTAL PRICE ==================
-    await expect(
-      paymentSidePanel.getByText("Total Price", { exact: true })
-    ).toBeVisible();
+    const totalPriceLabel = paymentSidePanel.getByText("Total Price", {
+      exact: true,
+    });
+    await expect(totalPriceLabel).toBeVisible();
 
-    const totalRegex = new RegExp(
-      `${ESCAPED_CURRENCY}\\s*${grandTotal.toFixed(2).replace(".", "\\.")}`,
-      "i"
-    );
-    await expect(paymentSidePanel.getByText(totalRegex)).toBeVisible();
+    const totalPriceRow = totalPriceLabel.locator("xpath=ancestor::div[1]");
+    await expect(
+      totalPriceRow.getByText(buildCurrencyAmountRegex(grandTotal)).first()
+    ).toBeVisible();
 
     // ================== COMPLETE PAYMENT ==================
     await completePayment(page);
@@ -503,17 +520,16 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const bookingFeeValue = bookingFeeCents / 100;
     const totalWithBookingFee = totalTicketPrice + bookingFeeValue;
 
+    const totalPriceLabel = paymentSidePanel.getByText("Total Price", {
+      exact: true,
+    });
+    await expect(totalPriceLabel).toBeVisible();
+
+    const totalPriceRow = totalPriceLabel.locator("xpath=ancestor::div[1]");
     await expect(
-      paymentSidePanel.getByText("Total Price", { exact: true })
-    ).toBeVisible();
-    await expect(
-      paymentSidePanel.getByText(
-        new RegExp(
-          `${ESCAPED_CURRENCY}\\s*${totalWithBookingFee
-            .toFixed(2)
-            .replace(".", "\\.")}`
-        )
-      )
+      totalPriceRow
+        .getByText(buildCurrencyAmountRegex(totalWithBookingFee))
+        .first()
     ).toBeVisible();
     console.log(
       `✓ Verified total price: ${CURRENCY} ${totalWithBookingFee.toFixed(2)}`
@@ -1085,6 +1101,14 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     // ===============================
     console.log("🔙 Navigating back from Payment page");
 
+    const waitForClearAllOffers = () =>
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === "DELETE" &&
+          res.url().includes(`/api/offers/discount/remove/all/${reservationId}`),
+        { timeout: 20000 }
+      );
+
     const waitForCancelReservation = () =>
       page.waitForResponse(
         (response) =>
@@ -1093,55 +1117,22 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         { timeout: 20000 }
       );
 
-    // Offer removal is expected only when returning through F&B.
-    const offerRemovePromise = !skipFnb
-      ? page.waitForResponse(
-          (res) =>
-            res.request().method() === "POST" &&
-            res.url().includes("/api/offers/remove"),
-          { timeout: 20000 }
-        )
-      : null;
-
-    let cancelTransactionPromise = skipFnb
-      ? waitForCancelReservation()
-      : null;
+    // When skip_fnb=true, Payment -> Back returns directly to Seat Selection and triggers both APIs.
+    // When skip_fnb=false with a Bank Offer, Payment -> Back returns to F&B (offer preserved),
+    // and F&B -> Back returns to Seat Selection where ClearAllOffers + CancelSeatSelection run.
+    let offerRemovePromise = skipFnb ? waitForClearAllOffers() : null;
+    let cancelTransactionPromise = skipFnb ? waitForCancelReservation() : null;
 
     // Back button from Payment
     await page.locator(".rounded-full.hover\\:cursor-pointer").click();
 
-    // ===============================
-    // HANDLE OFFER REMOVAL (ONLY WHEN F&B IS ENABLED)
-    // ===============================
     if (!skipFnb) {
-      const offerRemoveResponse = await offerRemovePromise;
-      expect(offerRemoveResponse.status()).toBe(200);
-      expect(offerRemoveResponse.request().postDataJSON()?.reservation_id).toBe(
-        reservationId
-      );
-
-      const offerRemovalData = await offerRemoveResponse.json();
-      console.log(
-        "📝 Offer Remove API Response:",
-        JSON.stringify(offerRemovalData, null, 2)
-      );
-
-      expect(offerRemovalData?.success).toBe(true);
-      if (offerRemovalData?.data?.total_discount !== undefined) {
-        expect(Number(offerRemovalData.data.total_discount)).toBe(0);
-      }
-      if (offerRemovalData?.data?.discount_amount_in_cents !== undefined) {
-        expect(Number(offerRemovalData.data.discount_amount_in_cents)).toBe(0);
-      }
-
-      console.log("✅ Offer removal API verified");
-
       // Handle Offer Removed popup if shown
       const offerRemovedHeading = page.getByRole("heading", {
         name: "Offer Removed",
       });
       const isOfferRemovedPopupVisible = await offerRemovedHeading
-        .waitFor({ state: "visible", timeout: 5000 })
+        .waitFor({ state: "visible", timeout: 3000 })
         .then(() => true)
         .catch(() => false);
 
@@ -1151,7 +1142,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         await expect(offerRemovedHeading).toBeHidden({ timeout: 5000 });
       }
 
-      // After offer removal → user lands on F&B
+      // After navigating back from Payment → user lands on F&B
       await page.waitForURL(
         new RegExp(`/fnb/cinema/${cinemaId}/reservationId/${reservationId}`),
         { timeout: 15000 }
@@ -1165,20 +1156,46 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
         reservationId
       );
 
-      // Back again from F&B → Seat Selection
+      // Back again from F&B → Seat Selection (triggers ClearAllOffers + CancelReservation)
       console.log("🔙 Navigating back from F&B page");
+      offerRemovePromise = waitForClearAllOffers();
       cancelTransactionPromise = waitForCancelReservation();
       await page.locator(".rounded-full.hover\\:cursor-pointer").click();
     } else {
-      console.log("ℹ️ Offer remove API not called (skip_fnb=true flow)");
+      console.log("ℹ️ Skipped F&B (skip_fnb=true) → Returning directly to Seat Selection");
     }
 
     // ===============================
-    // CANCEL RESERVATION (ALWAYS)
+    // VERIFY OFFER REMOVAL & CANCEL RESERVATION APIS
     // ===============================
-    console.log("⏳ Waiting for cancel reservation API");
+    console.log("⏳ Waiting for offer removal and cancel reservation APIs");
 
-    const cancelResponse = await cancelTransactionPromise;
+    const [offerRemoveResponse, cancelResponse] = await Promise.all([
+      offerRemovePromise,
+      cancelTransactionPromise,
+    ]);
+
+    expect(offerRemoveResponse.status()).toBe(200);
+    expect(offerRemoveResponse.url()).toContain(
+      `/api/offers/discount/remove/all/${reservationId}`
+    );
+
+    const offerRemovalData = await offerRemoveResponse.json();
+    console.log(
+      "📝 Offer Remove API Response:",
+      JSON.stringify(offerRemovalData, null, 2)
+    );
+
+    expect(offerRemovalData?.success).toBe(true);
+    if (offerRemovalData?.data?.total_discount !== undefined) {
+      expect(Number(offerRemovalData.data.total_discount)).toBe(0);
+    }
+    if (offerRemovalData?.data?.discount_amount_in_cents !== undefined) {
+      expect(Number(offerRemovalData.data.discount_amount_in_cents)).toBe(0);
+    }
+
+    console.log("✅ Offer removal API verified");
+
     const cancelResponseData = await cancelResponse.json();
     console.log(
       "📝 Cancel Reservation API Response:",

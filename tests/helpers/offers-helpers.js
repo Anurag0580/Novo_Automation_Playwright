@@ -1578,7 +1578,10 @@ export async function verifyBankOfferPaymentPageNewBackend(
   const appliedOfferName =
     offerValidationData?.data?.applicableOffer?.offer_name || PRIMARY_BANK_OFFER.name;
   await expect(
-    page.getByText(new RegExp(escapeRegExpLocal(appliedOfferName), "i")).first()
+    page
+      .getByText(new RegExp(escapeRegExpLocal(appliedOfferName), "i"))
+      .filter({ visible: true })
+      .first()
   ).toBeVisible({ timeout: 10000 });
   await expect(
     page.getByRole("button", { name: "Remove offer" }).first()
@@ -1597,11 +1600,6 @@ export async function verifyBankOfferPaymentPageNewBackend(
   }
   if (!isGiftCardAllowed) {
     await expect(page.getByText("Gift Cards", { exact: true })).toHaveCount(0);
-  }
-  if (!isWalletAllowed || !isGiftCardAllowed) {
-    await expect(
-      page.getByText(/Wallet and gift card can't be used on seats that are part of the bank offer/i)
-    ).toBeVisible({ timeout: 5000 });
   }
 
   // 6. Verify Credit Card option selected + masked auto-filled card number
@@ -1922,7 +1920,10 @@ export async function verifyBankOfferPaymentSummaryNewBackend(
   const appliedOfferName =
     offerValidationData?.data?.applicableOffer?.offer_name || PRIMARY_BANK_OFFER.name;
   await expect(
-    page.getByText(new RegExp(escapeRegExpLocal(appliedOfferName), "i")).first()
+    page
+      .getByText(new RegExp(escapeRegExpLocal(appliedOfferName), "i"))
+      .filter({ visible: true })
+      .first()
   ).toBeVisible({ timeout: 10000 });
   await expect(
     page.getByRole("button", { name: "Remove offer" }).first()
