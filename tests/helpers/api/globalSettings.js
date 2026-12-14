@@ -5,10 +5,11 @@ dotenv.config();
 let cachedSettings = null;
 let inFlightPromise = null;
 
-// Approved Legacy Backend Hostnames
+// Approved Legacy Backend Hostnames (Production QA & STG/UAT)
 const APPROVED_LEGACY_HOSTS = [
   "backend.novocinemas.com",
   "qa-backend.novocinemas.com",
+  "apiuat2-novo.enpointe.io",
 ];
 
 // Approved Legacy Domains for dynamically configured environments (e.g. UAT/preprod)
@@ -205,8 +206,10 @@ export async function getGlobalSettings(options = {}) {
       throw new Error("❌ Missing required mx_token in environment variables (.env)");
     }
 
-    const newBackendBase =
-      process.env.PROD_NEW_BACKEND_URL || "https://web-api.novocinemas.com/api/v3/external";
+    const newBackendBase = process.env.PROD_NEW_BACKEND_URL?.trim();
+    if (!newBackendBase) {
+      throw new Error("❌ Missing required PROD_NEW_BACKEND_URL in environment variables (.env)");
+    }
 
     let url;
     try {
@@ -276,6 +279,14 @@ export async function getGlobalSettings(options = {}) {
 export function clearGlobalSettingsCache() {
   cachedSettings = null;
   inFlightPromise = null;
+}
+
+/**
+ * Returns the cached legacy_base_url if Global Settings has already been fetched and validated.
+ * @returns {string|null}
+ */
+export function getCachedLegacyBackendUrl() {
+  return cachedSettings?.legacy_base_url || null;
 }
 
 /**

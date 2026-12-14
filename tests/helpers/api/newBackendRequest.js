@@ -25,8 +25,10 @@ export function buildNewBackendUrl(endpoint, queryParams = {}) {
     throw new Error("❌ Missing required mx_token in environment variables (.env)");
   }
 
-  const base =
-    process.env.PROD_NEW_BACKEND_URL || "https://web-api.novocinemas.com/api/v3/external";
+  const base = process.env.PROD_NEW_BACKEND_URL?.trim();
+  if (!base) {
+    throw new Error("❌ Missing required PROD_NEW_BACKEND_URL in environment variables (.env)");
+  }
 
   let baseParsed;
   try {

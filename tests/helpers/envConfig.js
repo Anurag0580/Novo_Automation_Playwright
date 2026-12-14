@@ -1,14 +1,22 @@
-const BASE_URL = process.env.PROD_FRONTEND_URL;
-const PROD_FRONTEND_URL = process.env.PROD_FRONTEND_URL;
+import dotenv from "dotenv";
+import { logStartupEnvironmentBanner } from "./envLogger.js";
+
+dotenv.config();
+
+const rawFrontendUrl = (process.env.FRONTEND_URL || process.env.PROD_FRONTEND_URL || "").trim();
+const BASE_URL = rawFrontendUrl.replace(/\/+$/, "");
+const PROD_FRONTEND_URL = BASE_URL;
 const REAL_DOMAIN_URL = process.env.REAL_DOMAIN_URL;
-const NEW_BACKEND_URL =
-  process.env.PROD_NEW_BACKEND_URL || "https://web-api.novocinemas.com/api/v3/external";
-const LEGACY_BACKEND_URL =
-  process.env.PROD_LEGACY_BACKEND_URL || "https://backend.novocinemas.com/api";
-const BACKEND_URL = process.env.PROD_BACKEND_URL || "https://backend.novocinemas.com";
+const NEW_BACKEND_URL = (process.env.PROD_NEW_BACKEND_URL || "").trim().replace(/\/+$/, "");
+const LEGACY_BACKEND_URL = (process.env.PROD_LEGACY_BACKEND_URL || "").trim().replace(/\/+$/, "");
+const BACKEND_URL = (process.env.PROD_BACKEND_URL || "").trim().replace(/\/+$/, "");
 
 if (!BASE_URL) {
-  throw new Error("❌ Missing PROD_FRONTEND_URL in .env");
+  throw new Error("❌ Missing FRONTEND_URL (or PROD_FRONTEND_URL) in .env");
+}
+
+if (!NEW_BACKEND_URL) {
+  throw new Error("❌ Missing PROD_NEW_BACKEND_URL in .env");
 }
 
 if (!REAL_DOMAIN_URL) {
@@ -37,9 +45,7 @@ if (BASE_URL.includes("qatar") || BASE_URL.includes("qa")) {
   throw new Error("❌ Unable to detect country from BASE_URL");
 }
 
-console.log(
-  `🌍 Running tests for ${COUNTRY_NAME} | country_id=${COUNTRY_ID} (new_backend_country_id=${NEW_BACKEND_COUNTRY_ID})`
-);
+logStartupEnvironmentBanner();
 
 export {
   BASE_URL,
@@ -59,6 +65,7 @@ export {
 export {
   getGlobalSettings,
   getLegacyBackendUrl,
+  getCachedLegacyBackendUrl,
   getGlobalCountryConfig,
   clearGlobalSettingsCache,
   sanitizeUrl,
@@ -79,4 +86,12 @@ export {
   legacyBackendGet,
   legacyBackendPost,
 } from "./api/legacyBackendRequest.js";
+
+export {
+  detectEnvironmentName,
+  getConfiguredEnvironmentDetails,
+  formatStartupEnvironmentBanner,
+  logStartupEnvironmentBanner,
+  formatTestEnvironmentInfo,
+} from "./envLogger.js";
 

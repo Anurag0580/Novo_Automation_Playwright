@@ -99,6 +99,10 @@ import {
 } from "./helpers/envConfig.js";
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const FRONTEND_ORIGIN = new URL(BASE_URL).origin;
+const HOME_URL_REGEX = new RegExp(
+  `^${escapeRegExp(FRONTEND_ORIGIN)}(?:/home|/)?(?:[?#].*)?$`
+);
 const ESCAPED_CURRENCY = escapeRegExp(CURRENCY);
 const skipToPaymentButtonName = new RegExp(
   `^Skip to Payment(?:\\s+${ESCAPED_CURRENCY}(?:\\s+\\d+(?:\\.\\d{1,2})?)?)?$`,
@@ -116,7 +120,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
   }) => {
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -367,7 +371,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     request,
   }) => {
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -536,7 +540,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     await page.goto(`${BASE_URL}/home`, {
       waitUntil: "domcontentloaded",
     });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -683,7 +687,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("🚀 TC_04 STARTED");
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -816,7 +820,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("🚀 TC_05 STARTED");
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -941,7 +945,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("🚀 TC_06 STARTED");
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -1193,7 +1197,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
   }) => {
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -1486,7 +1490,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("🚀 TC_08 STARTED");
 
     await page.goto(`${BASE_URL}/home`, { waitUntil: "domcontentloaded" });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
@@ -1761,7 +1765,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     await page.goto(`${BASE_URL}/home`, {
       waitUntil: "domcontentloaded",
     });
-    await page.waitForURL(/novocinemas\.com(?:\/home|\/)?/);
+    await page.waitForURL(HOME_URL_REGEX);
 
     const selectedMovie = await selectMovieDynamicallyNewBackend(page, request);
     const { movie, movieId } = await getMovieDetailsNewBackend(
