@@ -626,6 +626,111 @@ test.describe("Dashboard & Profile API vs UI Validation", () => {
     console.log("TC_03: Saved cards validated successfully");
   });
 
+async function verifyBookingHistorySection(
+  page,
+  { sectionTitlePattern, apiBookings, emptyTextPattern, bookingTypeLabel },
+) {
+  console.log("Navigating to Booking History via sidebar...");
+  await navigateSidebar(page, "Booking History");
+  await page.waitForLoadState("domcontentloaded");
+
+  const sectionHeading = page
+    .locator("span, h2, h3, h4, button")
+    .filter({ hasText: sectionTitlePattern })
+    .first();
+  await expect(sectionHeading).toBeVisible({ timeout: 15000 });
+
+  const section = sectionHeading.locator("xpath=ancestor::div[2]");
+  await section.scrollIntoViewIfNeeded();
+
+  if (apiBookings.length === 0) {
+    console.log(`No ${bookingTypeLabel.toLowerCase()} bookings found, verifying empty state in UI`);
+    await expect(section).toContainText(emptyTextPattern, { timeout: 15000 });
+    return;
+  }
+
+  await expect(
+    section.getByText(/Booking\s*ID/i).filter({ visible: true }).first(),
+  ).toBeVisible({
+    timeout: 15000,
+  });
+
+  console.log(`Extracting UI ${bookingTypeLabel.toLowerCase()} bookings...`);
+  const uiBookings = await section.evaluate((sectionEl) => {
+    const cardsById = new Map();
+    const candidates = Array.from(
+      sectionEl.querySelectorAll("span, div, p"),
+    ).filter(
+      (el) =>
+        /Booking\s*ID\s*::?\s*[A-Z0-9]+/i.test(el.textContent || "") &&
+        el.children.length === 0,
+    );
+
+    for (const el of candidates) {
+      const match = (el.textContent || "").match(
+        /Booking\s*ID\s*::?\s*([A-Z0-9]+)/i,
+      );
+      const bookingId = match ? match[1].trim() : "";
+      if (!bookingId || cardsById.has(bookingId)) continue;
+
+      let container = el.parentElement;
+      while (
+        container &&
+        container.parentElement &&
+        container !== sectionEl &&
+        !container.parentElement.classList.contains("gap-4") &&
+        !container.textContent.includes("Screen")
+      ) {
+        container = container.parentElement;
+      }
+
+      cardsById.set(bookingId, {
+        bookingId,
+        text: container ? container.textContent : el.textContent,
+      });
+    }
+
+    return Array.from(cardsById.values());
+  });
+
+  console.log(`UI ${bookingTypeLabel.toLowerCase()} bookings count: ${uiBookings.length}`);
+
+  const limit = Math.min(3, apiBookings.length);
+  for (let i = 0; i < limit; i++) {
+    const apiBooking = apiBookings[i];
+    const bookingId = apiBooking.vista_booking_id || "";
+    const movieName = apiBooking.movie
+      ? apiBooking.movie.movie_title
+      : "YOUR MEAL";
+    const cinemaName = apiBooking.cinema ? apiBooking.cinema.name : "";
+    const showDate = apiBooking.show_date || "";
+
+    console.log(
+      `Validating ${bookingTypeLabel.toLowerCase()} booking ID: ${bookingId} - Movie: ${movieName}`,
+    );
+
+    const uiMatch = uiBookings.find(
+      (ui) =>
+        ui.bookingId === bookingId ||
+        bookingId.startsWith(ui.bookingId) ||
+        ui.bookingId.startsWith(bookingId),
+    );
+
+    expect(
+      uiMatch,
+      `${bookingTypeLabel} Booking ID ${bookingId} must be found in UI`,
+    ).toBeDefined();
+
+    expect(normalizeText(uiMatch.text)).toContain(normalizeText(movieName));
+    if (cinemaName) {
+      expect(normalizeText(uiMatch.text)).toContain(normalizeText(cinemaName));
+    }
+    if (showDate) {
+      expect(normalizeText(uiMatch.text)).toContain(normalizeText(showDate));
+    }
+  }
+}
+
   test("TC_04 – Past Bookings: Verify Past Bookings Against New Backend API", async ({
     page,
   }) => {
@@ -649,100 +754,12 @@ test.describe("Dashboard & Profile API vs UI Validation", () => {
     const apiPast = pastJson.data || [];
     console.log(`Past bookings count from API: ${apiPast.length}`);
 
-    // Navigate to Booking History page via sidebar
-    console.log("Navigating to Booking History via sidebar...");
-    await navigateSidebar(page, "Booking History");
-    await page.waitForLoadState("domcontentloaded");
-
-    // Click Past Bookings tab
-    console.log("Clicking Past Bookings tab...");
-    const pastTab = page
-      .locator("div:has-text('Past Bookings'), button:has-text('Past Bookings')")
-      .first();
-    await pastTab.click();
-
-    if (apiPast.length === 0) {
-      console.log("No past bookings found, verifying empty state in UI");
-      await expect(page.locator("body")).toContainText(/No past bookings/i);
-      return;
-    }
-
-    // Wait for booking cards to be attached in DOM after tab click
-    await page
-      .getByText(/Booking\s*ID/i)
-      .first()
-      .waitFor({ state: "attached", timeout: 15000 });
-
-    // Extract UI bookings
-    console.log("Extracting UI past bookings...");
-    const uiPast = await page.evaluate(() => {
-      const spans = Array.from(document.querySelectorAll("span, div, p")).filter(
-        (el) =>
-          /Booking\s*ID\s*::?\s*[A-Z0-9]+/i.test(el.textContent || "") &&
-          el.children.length === 0,
-      );
-
-      return spans.map((span) => {
-        const match = span.textContent.match(
-          /Booking\s*ID\s*::?\s*([A-Z0-9]+)/i,
-        );
-        const bookingId = match ? match[1].trim() : "";
-        let container = span.parentElement;
-        while (
-          container &&
-          container.parentElement &&
-          container.parentElement.tagName !== "BODY" &&
-          !container.textContent.includes("Screen")
-        ) {
-          container = container.parentElement;
-        }
-        return {
-          bookingId,
-          text: container ? container.textContent : span.textContent,
-        };
-      });
+    await verifyBookingHistorySection(page, {
+      sectionTitlePattern: /^Past Bookings?$/i,
+      apiBookings: apiPast,
+      emptyTextPattern: /No past bookings/i,
+      bookingTypeLabel: "Past",
     });
-
-    console.log(`UI past bookings count: ${uiPast.length}`);
-
-    // Validate first 2-3 bookings
-    const limit = Math.min(3, apiPast.length);
-    for (let i = 0; i < limit; i++) {
-      const apiBooking = apiPast[i];
-      const bookingId = apiBooking.vista_booking_id || "";
-      const movieName = apiBooking.movie
-        ? apiBooking.movie.movie_title
-        : "YOUR MEAL";
-      const cinemaName = apiBooking.cinema ? apiBooking.cinema.name : "";
-      const showDate = apiBooking.show_date || "";
-
-      console.log(
-        `Validating past booking ID: ${bookingId} - Movie: ${movieName}`,
-      );
-
-      // Match in UI by booking ID (or prefix/match)
-      const uiMatch = uiPast.find(
-        (ui) =>
-          ui.bookingId === bookingId ||
-          bookingId.startsWith(ui.bookingId) ||
-          ui.bookingId.startsWith(bookingId),
-      );
-
-      expect(
-        uiMatch,
-        `Past Booking ID ${bookingId} must be found in UI`,
-      ).toBeDefined();
-
-      expect(normalizeText(uiMatch.text)).toContain(normalizeText(movieName));
-      if (cinemaName) {
-        expect(normalizeText(uiMatch.text)).toContain(
-          normalizeText(cinemaName),
-        );
-      }
-      if (showDate) {
-        expect(normalizeText(uiMatch.text)).toContain(normalizeText(showDate));
-      }
-    }
 
     console.log("TC_04: Past bookings validated successfully");
   });
@@ -770,79 +787,12 @@ test.describe("Dashboard & Profile API vs UI Validation", () => {
     const apiUpcoming = upcomingJson.data || [];
     console.log(`Upcoming bookings count from API: ${apiUpcoming.length}`);
 
-    // Navigate to Booking History via sidebar (Upcoming Bookings is the default tab)
-    console.log("Navigating to Booking History via sidebar...");
-    await navigateSidebar(page, "Booking History");
-    await page.waitForLoadState("domcontentloaded");
-
-    // If empty, validate UI reflects empty state
-    if (apiUpcoming.length === 0) {
-      console.log("No upcoming bookings found, verifying empty state in UI");
-      await expect(page.locator("body")).toContainText("No upcoming bookings");
-      return;
-    }
-
-    // Extract UI bookings
-    const uiUpcoming = await page.evaluate(() => {
-      const cards = Array.from(
-        document.querySelectorAll("div.hover\\:cursor-pointer"),
-      );
-      const results = [];
-      cards.forEach((card) => {
-        const text = card.textContent || "";
-        const matches = [
-          ...text.matchAll(/Booking\s*ID\s*::?\s*([A-Z0-9]+)/gi),
-        ];
-        if (matches.length > 0) {
-          const lastMatch = matches[matches.length - 1];
-          const bookingId = lastMatch[1].trim();
-          results.push({ bookingId, text });
-        }
-      });
-      return results;
+    await verifyBookingHistorySection(page, {
+      sectionTitlePattern: /^Upcoming bookings?$/i,
+      apiBookings: apiUpcoming,
+      emptyTextPattern: /No upcoming bookings/i,
+      bookingTypeLabel: "Upcoming",
     });
-
-    console.log(`UI upcoming bookings count: ${uiUpcoming.length}`);
-
-    // Validate first 2-3 bookings
-    const limit = Math.min(3, apiUpcoming.length);
-    for (let i = 0; i < limit; i++) {
-      const apiBooking = apiUpcoming[i];
-      const bookingId = apiBooking.vista_booking_id || "";
-      const movieName = apiBooking.movie
-        ? apiBooking.movie.movie_title
-        : "YOUR MEAL";
-      const cinemaName = apiBooking.cinema ? apiBooking.cinema.name : "";
-      const showDate = apiBooking.show_date || "";
-
-      console.log(
-        `Validating upcoming booking ID: ${bookingId} - Movie: ${movieName}`,
-      );
-
-      const uiMatch = uiUpcoming.find(
-        (ui) =>
-          ui.bookingId === bookingId ||
-          bookingId.startsWith(ui.bookingId) ||
-          ui.bookingId.startsWith(bookingId),
-      );
-
-      expect(
-        uiMatch,
-        `Upcoming Booking ID ${bookingId} must be found in UI`,
-      ).toBeDefined();
-
-      expect(normalizeText(uiMatch.text)).toContain(normalizeText(movieName));
-      if (cinemaName) {
-        expect(normalizeText(uiMatch.text)).toContain(
-          normalizeText(cinemaName),
-        );
-      }
-      if (showDate) {
-        expect(normalizeText(uiMatch.text)).toContain(
-          normalizeText(showDate),
-        );
-      }
-    }
 
     console.log("TC_05: Upcoming bookings validated successfully");
   });

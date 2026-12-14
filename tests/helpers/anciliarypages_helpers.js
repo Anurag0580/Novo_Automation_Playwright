@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { BASE_URL, BACKEND_URL, COUNTRY_ID } from "./envConfig.js";
+import { BASE_URL, BACKEND_URL, COUNTRY_ID, legacyBackendGet } from "./envConfig.js";
 
 /**
  * Wait for page to load completely
@@ -89,15 +89,23 @@ const validateBannerImageBinding = async (locator, label) => {
  * Fetch API data for a specific page
  */
 const fetchApiData = async (page, apiConfig) => {
-  const url = new URL(apiConfig.baseUrl);
-
-  Object.entries(apiConfig.params).forEach(([k, v]) =>
-    url.searchParams.append(k, v)
-  );
-
-  const response = await page.request.get(url.toString(), {
-    headers: apiConfig.headers,
-  });
+  let response;
+  if (/^https?:\/\//i.test(apiConfig.baseUrl || "")) {
+    const url = new URL(apiConfig.baseUrl);
+    Object.entries(apiConfig.params || {}).forEach(([k, v]) =>
+      url.searchParams.append(k, v)
+    );
+    response = await page.request.get(url.toString(), {
+      headers: apiConfig.headers,
+    });
+  } else {
+    const endpoint = apiConfig.baseUrl || "/home/pages";
+    response = await legacyBackendGet(endpoint, {
+      params: apiConfig.params,
+      headers: apiConfig.headers,
+      requestContext: page.request,
+    });
+  }
 
   expect(response.ok()).toBeTruthy();
 
