@@ -1295,7 +1295,8 @@ test.describe("Ancillary Pages – CMS Content, Legal Policies, and Multi-Langua
     //     .filter({ hasText: new RegExp(apiData.page_name_ar, "i") }),
     // ).toBeVisible({ timeout: 10000 });
     await expect(
-      page.getByText(apiData.page_name_ar, { exact: true})).toBeVisible();
+      page.getByText(apiData.page_name_ar, { exact: true }).and(page.locator("span"))
+    ).toBeVisible();
     console.log(`✔ Arabic page title validated: ${apiData.page_name_ar}`);
 
     if (ar.bannerArray && ar.bannerArray[0]?.banner) {

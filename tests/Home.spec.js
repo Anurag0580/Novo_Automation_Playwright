@@ -33,7 +33,7 @@ import {
   NEW_BACKEND_COUNTRY_ID,
   FEATURES,
   buildNewBackendUrl,
-  buildLegacyBackendUrl,
+  legacyBackendGet,
 } from "./helpers/envConfig.js";
 
 test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Language Validation", () => {
@@ -114,7 +114,7 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
     const locations = headerLink(page, "Locations");
     await expect(locations).toBeVisible();
     await locations.click();
-    await expect(page).toHaveURL(/location/);
+    await expect(page).toHaveURL(/\/(location|cinemas\/[^/]+)/);
     await expect(
       page.getByRole("heading", { name: "Explore our Locations" }),
     ).toBeVisible();
@@ -346,28 +346,171 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
     const banner = page.locator(".slick-slider").first();
     await expect(banner).toBeVisible();
 
-    const activeSlide = () => page.locator(".slick-slide.slick-active").first();
+    const activeSlide = () =>
+      banner.locator(".slick-slide.slick-active:not(.slick-cloned)").first();
 
-    // ===============================
-    // 1️⃣ Banner Title Matching
-    // ===============================
-    await test.step("Verify banner visibility and title matching", async () => {
-      await expect(activeSlide()).toBeVisible();
+    const getActiveSlideIndex = async () =>
+      banner
+        .locator(".slick-track > .slick-slide:not(.slick-cloned)")
+        .evaluateAll((slides) =>
+          slides.findIndex((s) => s.classList.contains("slick-active"))
+        );
 
-      const bannerTitle = activeSlide().locator("h1, h2").first();
-      await expect(bannerTitle).toBeVisible();
+    const waitForSlideChange = async (fromIndex, timeout = 8000) => {
+      await expect
+        .poll(
+          async () => {
+            const idx = await getActiveSlideIndex();
+            return idx >= 0 ? idx : fromIndex;
+          },
+          { timeout }
+        )
+        .not.toBe(fromIndex);
+      return getActiveSlideIndex();
+    };
 
-      const movieCardTitle = activeSlide().locator("h1, h2, h3").nth(1);
+    const resolveBannerForSlide = async (slide) => {
+      if (banners.length === 0) return null;
 
-      if (await movieCardTitle.isVisible().catch(() => false)) {
-        const bannerText = (await bannerTitle.textContent())?.trim();
-        const cardText = (await movieCardTitle.textContent())?.trim();
-        expect(bannerText?.toLowerCase()).toBe(cardText?.toLowerCase());
+      const currentIndexStr = await slide.getAttribute("data-index");
+      const currentIndex =
+        currentIndexStr !== null
+          ? parseInt(currentIndexStr, 10)
+          : Math.max(0, await getActiveSlideIndex());
+      const bannerIndex =
+        ((currentIndex % banners.length) + banners.length) % banners.length;
+      let matchedBanner = banners[bannerIndex];
+
+      const slideText = ((await slide.textContent()) || "").toLowerCase();
+      if (matchedBanner) {
+        const bannerName = (matchedBanner.banner_name || "").toLowerCase();
+        const displayName = (matchedBanner.display_name || "").toLowerCase();
+        const movieTitle = (matchedBanner.movie_details?.title || "").toLowerCase();
+        const offerName = (matchedBanner.offer_group_details?.name || "").toLowerCase();
+
+        const matches =
+          (bannerName && slideText.includes(bannerName)) ||
+          (displayName && slideText.includes(displayName)) ||
+          (movieTitle && slideText.includes(movieTitle)) ||
+          (offerName && slideText.includes(offerName));
+
+        if (!matches) {
+          const foundBanner = banners.find((b) => {
+            const bName = (b.banner_name || "").toLowerCase();
+            const dName = (b.display_name || "").toLowerCase();
+            const mTitle = (b.movie_details?.title || "").toLowerCase();
+            const oName = (b.offer_group_details?.name || "").toLowerCase();
+            return (
+              (bName && slideText.includes(bName)) ||
+              (dName && slideText.includes(dName)) ||
+              (mTitle && slideText.includes(mTitle)) ||
+              (oName && slideText.includes(oName))
+            );
+          });
+          if (foundBanner) {
+            matchedBanner = foundBanner;
+          }
+        }
       }
+
+      return matchedBanner || null;
+    };
+
+    const getExpectedBannerButtonLabel = (bannerData) => {
+      const bType = String(bannerData?.fk_banner_type_id ?? "");
+      return (
+        bannerData?.custom_button_label ||
+        (bannerData?.movie_details?.is_advance_booking
+          ? "Advance Booking"
+          : bType === "4"
+            ? "Learn More"
+            : "Book Now")
+      );
+    };
+
+    const escapeBannerRegex = (val) =>
+      String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const validateBannerSlideWithApi = async (slide, bannerData) => {
+      await expect(slide).toBeVisible();
+      await expect(slide.locator("img").first()).toBeVisible();
+
+      const bannerTitle = slide.locator("h1, h2").first();
+      const bannerDesc = bannerTitle.locator("xpath=following-sibling::span[1]");
+
+      if (!bannerData) {
+        const fallbackTitle = (await bannerTitle.textContent().catch(() => ""))?.trim();
+        if (fallbackTitle) {
+          await expect(bannerTitle).toBeVisible();
+        } else {
+          await expect(slide.locator("button, a").first()).toBeVisible();
+        }
+        return;
+      }
+
+      const bType = String(bannerData.fk_banner_type_id ?? "");
+      let expectedTitle = "";
+      let expectedDesc = "";
+
+      if (bType === "2") {
+        expectedTitle = (bannerData.banner_name || "").trim();
+        expectedDesc =
+          bannerData.display_description && bannerData.display_description !== "no"
+            ? bannerData.display_description.trim()
+            : "";
+      } else if (bType === "4") {
+        if (bannerData.show_display_name) {
+          expectedTitle = (
+            bannerData.display_name ||
+            bannerData.offer_group_details?.name ||
+            bannerData.banner_name ||
+            ""
+          ).trim();
+        }
+        if (bannerData.show_display_desc) {
+          expectedDesc = (
+            bannerData.display_description ||
+            bannerData.offer_group_details?.short_desc ||
+            ""
+          ).trim();
+        }
+      } else {
+        expectedTitle = (bannerData.movie_details?.title || "").trim();
+        expectedDesc = (bannerData.movie_details?.description || "").trim();
+      }
+
+      if (expectedTitle) {
+        await expect(bannerTitle).toBeVisible();
+        await expect(bannerTitle).toHaveText(expectedTitle);
+      } else {
+        await expect(bannerTitle).toBeHidden();
+      }
+
+      if (expectedDesc) {
+        await expect(bannerDesc).toBeVisible();
+        await expect(bannerDesc).toContainText(expectedDesc.slice(0, 40));
+      } else {
+        await expect(bannerDesc).toBeHidden();
+      }
+
+      const expectedBtnLabel = getExpectedBannerButtonLabel(bannerData);
+      if (bannerData.movie_details?.is_advance_booking || bType !== "2" || bannerData.custom_button_label) {
+        await expect(
+          slide.getByRole("button", { name: new RegExp(escapeBannerRegex(expectedBtnLabel), "i") })
+        ).toBeVisible();
+      }
+    };
+
+    // ===============================
+    // 1️⃣ Banner Title & Description Visibility (Driven by API Flags)
+    // ===============================
+    await test.step("Verify banner visibility and title/description per API response", async () => {
+      const currentBanner = await resolveBannerForSlide(activeSlide());
+      await validateBannerSlideWithApi(activeSlide(), currentBanner);
     });
 
     // ===============================
-    // 2️⃣ Book Now Navigation
+    // 2️⃣ Book Now / Learn More Navigation
     // ===============================
     await test.step("Verify Book Now navigation", async () => {
       if (banners.length === 0) {
@@ -375,50 +518,18 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
         return;
       }
 
-      // Identify the currently active banner using data-index and slide text matching
-      const currentIndexStr = await activeSlide().getAttribute("data-index");
-      const currentIndex = parseInt(currentIndexStr || "0", 10);
-      const bannerIndex = (currentIndex % banners.length + banners.length) % banners.length;
-      let currentBanner = banners[bannerIndex];
-
-      const slideText = (await activeSlide().textContent())?.toLowerCase() || "";
-      if (currentBanner) {
-        const bannerName = (currentBanner.banner_name || "").toLowerCase();
-        const movieTitle = (currentBanner.movie_details?.title || "").toLowerCase();
-        const offerName = (currentBanner.offer_group_details?.name || "").toLowerCase();
-        
-        const matches = (bannerName && slideText.includes(bannerName)) ||
-                        (movieTitle && slideText.includes(movieTitle)) ||
-                        (offerName && slideText.includes(offerName));
-                        
-        if (!matches) {
-          console.log(`⚠️ Banner at index ${bannerIndex} ("${movieTitle || offerName || bannerName}") did not match slide text. Searching all banners...`);
-          const foundBanner = banners.find(b => {
-            const bName = (b.banner_name || "").toLowerCase();
-            const mTitle = (b.movie_details?.title || "").toLowerCase();
-            const oName = (b.offer_group_details?.name || "").toLowerCase();
-            return (bName && slideText.includes(bName)) ||
-                   (mTitle && slideText.includes(mTitle)) ||
-                   (oName && slideText.includes(oName));
-          });
-          if (foundBanner) {
-            currentBanner = foundBanner;
-            console.log(`🎯 Found matching banner by title: Banner ID ${currentBanner.banner_id}`);
-          }
-        }
-      }
-
+      const currentBanner = await resolveBannerForSlide(activeSlide());
       if (!currentBanner) {
-        throw new Error(`Could not determine the active banner for slide index ${currentIndex}`);
+        throw new Error("Could not determine the active banner");
       }
 
-      const bannerType = currentBanner.fk_banner_type_id;
-      const buttonText = currentBanner.custom_button_label || "Book Now";
+      const bannerType = String(currentBanner.fk_banner_type_id ?? "");
+      const buttonText = getExpectedBannerButtonLabel(currentBanner);
       console.log(`🎬 Active Banner ID: ${currentBanner.banner_id} | Type: ${bannerType} | Button Label: ${buttonText}`);
 
       // Locate the button on the active slide
       let bookNowBtn = activeSlide().getByRole("button", {
-        name: new RegExp(buttonText, "i"),
+        name: new RegExp(escapeBannerRegex(buttonText), "i"),
       });
 
       if (await bookNowBtn.count() === 0) {
@@ -461,168 +572,139 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
             }
             await page.goBack();
           }
-        } else if (bannerType === "2") {
-          // Type 2: Promotions
+        } else if (bannerType === "2" || bannerType === "4") {
+          // Type 2 / Type 4: Promotions / Offer Group
           const offerGroupId = currentBanner.offer_group_details?.id;
-          const expectedPath = offerGroupId ? `/promotions/(?:.*-)?${offerGroupId}` : "/promotions/";
-          
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-            bookNowBtn.click(),
-          ]);
+          const expectedPath =
+            bannerType === "2" && currentBanner.custom_banner_url
+              ? currentBanner.custom_banner_url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+              : offerGroupId
+                ? `/promotions/(?:.*-)?${offerGroupId}`
+                : "/promotions/";
 
-          await expect(page).toHaveURL(new RegExp(expectedPath));
-          await page.goBack();
+          await bookNowBtn.click();
+          await expect(page).toHaveURL(new RegExp(expectedPath), { timeout: 15000 });
+          await page.goBack({ waitUntil: "domcontentloaded" });
         } else {
           // Type 1: Movie (Default)
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-            bookNowBtn.click(),
-          ]);
-
-          await expect(page).toHaveURL(/\/movies\/(?:.*-)?\d+/);
-          await page.goBack();
+          await bookNowBtn.click();
+          await expect(page).toHaveURL(/\/movies\/(?:.*-)?\d+/, { timeout: 15000 });
+          await page.goBack({ waitUntil: "domcontentloaded" });
         }
 
         await expect(banner).toBeVisible();
       }
     });
 
+    const heroPrevBtn = page
+      .locator(".hero-carousel-wrapper button.rounded-full")
+      .first()
+      .or(banner.locator(".slick-arrow.slick-prev").first())
+      .first();
+    const heroNextBtn = page
+      .locator(".hero-carousel-wrapper button.rounded-full")
+      .nth(1)
+      .or(banner.locator(".slick-arrow.slick-next").first())
+      .first();
+
     // ===============================
     // 3️⃣ Watch Trailer (Loop Search)
     // ===============================
-await test.step("Verify Watch Trailer modal opens and closes", async () => {
-  const maxSlides = 5;
-  let trailerFound = false;
+    await test.step("Verify Watch Trailer modal opens and closes", async () => {
+      const maxSlides = Math.max(banners.length, 5);
+      let trailerFound = false;
 
-  const nextBtn = page.locator(".slick-arrow.slick-next").first();
+      for (let i = 0; i < maxSlides; i++) {
+        console.log(`\n🔍 Checking Slide ${i + 1}`);
 
-  const activeSlide = () =>
-    page.locator(".slick-slide.slick-active:not(.slick-cloned)").first();
+        const slideBanner = await resolveBannerForSlide(activeSlide());
+        await validateBannerSlideWithApi(activeSlide(), slideBanner);
 
-  for (let i = 0; i < maxSlides; i++) {
-    console.log(`\n🔍 Checking Slide ${i + 1}`);
+        const currentIndex = await getActiveSlideIndex();
+        console.log("Current Active Slide Index:", currentIndex);
 
-    const currentIndex = await activeSlide().getAttribute("data-index");
-    console.log("Current Active Slide Index:", currentIndex);
+        const slideText = await activeSlide().textContent();
+        console.log("Slide Content:", slideText?.trim());
 
-    const slideText = await activeSlide().textContent();
-    console.log("Slide Content:", slideText?.trim());
+        // Trailer button (play icon container)
+        const trailerBtn = activeSlide()
+          .locator("div.cursor-pointer")
+          .filter({
+            has: page.locator("svg.lucide-play"),
+          })
+          .first();
 
-    // Trailer button (play icon container)
-    const trailerBtn = activeSlide()
-      .locator("div.cursor-pointer")
-      .filter({
-        has: page.locator("svg.lucide-play"),
-      })
-      .first();
+        const trailerCount = await trailerBtn.count();
+        console.log("Trailer Button Count:", trailerCount);
 
-    const trailerCount = await trailerBtn.count();
-    console.log("Trailer Button Count:", trailerCount);
+        // If trailer found
+        if (
+          trailerCount > 0 &&
+          (await trailerBtn.isVisible().catch(() => false))
+        ) {
+          console.log(`✅ Trailer found on slide ${currentIndex}`);
 
-    // If trailer found
-    if (
-      trailerCount > 0 &&
-      (await trailerBtn.isVisible().catch(() => false))
-    ) {
-      console.log(`✅ Trailer found on slide ${currentIndex}`);
+          trailerFound = true;
+          await trailerBtn.click();
 
-      trailerFound = true;
-      await trailerBtn.click();
+          const ytIframe = page.locator('iframe[src*="youtube"]');
 
-      const ytIframe = page.locator('iframe[src*="youtube"]');
+          console.log("⏳ Waiting for trailer modal...");
 
-      console.log("⏳ Waiting for trailer modal...");
+          await ytIframe.waitFor({
+            state: "attached",
+            timeout: 20000,
+          });
 
-      await ytIframe.waitFor({
-        state: "attached",
-        timeout: 20000,
-      });
+          await expect(ytIframe).toBeVisible({
+            timeout: 20000,
+          });
 
-      await expect(ytIframe).toBeVisible({
-        timeout: 20000,
-      });
+          console.log("✅ Trailer modal opened successfully");
 
-      console.log("✅ Trailer modal opened successfully");
+          await page.keyboard.press("Escape");
+          console.log("❌ Trailer modal closed");
 
-      await page.keyboard.press("Escape");
-      console.log("❌ Trailer modal closed");
+          break;
+        }
 
-      break;
-    }
+        console.log(`⚠️ Trailer not found on slide ${currentIndex}`);
 
-    console.log(`⚠️ Trailer not found on slide ${currentIndex}`);
+        const beforeIndex = await getActiveSlideIndex();
+        if (await heroNextBtn.isVisible().catch(() => false)) {
+          console.log("➡️ Clicking NEXT button...");
+          await heroNextBtn.click();
+          const afterIndex = await waitForSlideChange(beforeIndex, 8000);
+          console.log(`✅ Slide changed from ${beforeIndex} → ${afterIndex}`);
+        } else {
+          console.log("⏳ Next button unavailable, waiting for auto-scroll...");
+          const afterIndex = await waitForSlideChange(beforeIndex, 15000);
+          console.log(`✅ Auto-scrolled from ${beforeIndex} → ${afterIndex}`);
+        }
+      }
 
-    // FIX 1: Force click next OR wait for auto-scroll
-    if (await nextBtn.count()) {
-      console.log("➡️ Clicking NEXT button...");
+      console.log("Final trailerFound value:", trailerFound);
 
-      const beforeIndex = await activeSlide().getAttribute("data-index");
-
-      await nextBtn.click({ force: true });
-
-      await page.waitForFunction(
-        (prevIndex) => {
-          const current = document
-            .querySelector(".slick-slide.slick-active")
-            ?.getAttribute("data-index");
-          return current !== prevIndex;
-        },
-        beforeIndex,
-        { timeout: 5000 }
-      );
-
-      const afterIndex = await activeSlide().getAttribute("data-index");
-      console.log(`✅ Slide changed from ${beforeIndex} → ${afterIndex}`);
-    } else {
-      console.log("⏳ Next button unavailable, waiting for auto-scroll...");
-
-      const beforeIndex = await activeSlide().getAttribute("data-index");
-
-      await page.waitForFunction(
-        (prevIndex) => {
-          const current = document
-            .querySelector(".slick-slide.slick-active")
-            ?.getAttribute("data-index");
-          return current !== prevIndex;
-        },
-        beforeIndex,
-        { timeout: 8000 }
-      );
-
-      const afterIndex = await activeSlide().getAttribute("data-index");
-      console.log(`✅ Auto-scrolled from ${beforeIndex} → ${afterIndex}`);
-    }
-  }
-
-  console.log("Final trailerFound value:", trailerFound);
-
-  expect(trailerFound).toBe(true);
-});
+      expect(trailerFound).toBe(true);
+    });
 
     // ===============================
     // 4️⃣ Next / Previous Navigation
     // ===============================
     await test.step("Verify next and previous banner navigation", async () => {
-      const nextBtn = page.locator(".slick-arrow.slick-next").first();
-      const prevBtn = page.locator(".slick-arrow.slick-prev").first();
+      if (await heroNextBtn.isVisible().catch(() => false)) {
+        const initialIndex = await getActiveSlideIndex();
+        expect(initialIndex).toBeGreaterThanOrEqual(0);
 
-      if (await nextBtn.isVisible().catch(() => false)) {
-        const initialIndex = await activeSlide().getAttribute("data-index");
-
-        await nextBtn.click();
-        await page.waitForFunction(
-          (initial) =>
-            document
-              .querySelector(".slick-slide.slick-active")
-              ?.getAttribute("data-index") !== initial,
-          initialIndex,
-        );
-
-        const newIndex = await activeSlide().getAttribute("data-index");
+        await heroNextBtn.click();
+        const newIndex = await waitForSlideChange(initialIndex, 8000);
         expect(newIndex).not.toBe(initialIndex);
 
-        await prevBtn.click();
+        if (await heroPrevBtn.isVisible().catch(() => false)) {
+          await heroPrevBtn.click();
+          const revertedIndex = await waitForSlideChange(newIndex, 8000);
+          expect(revertedIndex).not.toBe(newIndex);
+        }
         await expect(activeSlide()).toBeVisible();
       }
     });
@@ -632,19 +714,10 @@ await test.step("Verify Watch Trailer modal opens and closes", async () => {
     // ===============================
     await test.step("Verify banner auto-scroll", async () => {
       await page.mouse.move(0, 0);
-      const initialIndex = await activeSlide().getAttribute("data-index");
+      const initialIndex = await getActiveSlideIndex();
 
       try {
-        await page.waitForFunction(
-          (initial) => {
-            const current = document
-              .querySelector(".slick-slide.slick-active")
-              ?.getAttribute("data-index");
-            return current && current !== initial;
-          },
-          initialIndex,
-          { timeout: 25000 },
-        );
+        await waitForSlideChange(initialIndex, 25000);
         console.log("⏭ Banner auto-scroll verified");
       } catch (err) {
         console.warn("⚠️ Banner auto-scroll paused or delayed, skipping strict timeout:", err.message);
@@ -871,13 +944,17 @@ await test.step("Verify Watch Trailer modal opens and closes", async () => {
     });
 
     await test.step("Verify item names and images match API", async () => {
+      const escapeRegExp = (val) =>
+        String(val || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
       for (const apiItem of apiItems) {
-        const itemName = apiItem.display_name || apiItem.item_name;
+        const itemName = (apiItem.display_name || apiItem.item_name || "").trim();
 
         const card = page
           .locator("div")
-          .filter({ hasText: new RegExp(`^${itemName}$`, "i") })
+          .filter({ hasText: new RegExp(`^${escapeRegExp(itemName)}$`, "i") })
           .first();
+        await card.scrollIntoViewIfNeeded();
         await expect(card).toBeVisible();
 
         const image = card.getByRole("img", { name: itemName });
@@ -951,12 +1028,14 @@ await test.step("Verify Watch Trailer modal opens and closes", async () => {
 
     let apiData, experiences;
     try {
-      const apiUrl = buildLegacyBackendUrl("/home/pages", {
-        key: "experience",
-        country_id: COUNTRY_ID,
-        channel: "web",
-      }).toString();
-      const response = await request.get(apiUrl);
+      const response = await legacyBackendGet("/home/pages", {
+        params: {
+          key: "experience",
+          country_id: COUNTRY_ID,
+          channel: "web",
+        },
+        requestContext: request,
+      });
       expect(response.ok()).toBeTruthy();
 
       apiData = await response.json();
