@@ -131,8 +131,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -144,7 +146,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -382,8 +385,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -395,7 +400,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -551,8 +557,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -564,7 +572,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     // 1. Fetch loyalty-ticket-types + customer-benefits (trx_type=1) & select 4 seats in eligible area
@@ -698,8 +707,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -711,7 +722,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -831,8 +843,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -844,7 +858,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -956,8 +971,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -969,7 +986,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -1208,8 +1226,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -1221,7 +1241,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, seatPriceMap, totalTicketPrice } =
@@ -1501,8 +1522,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -1514,7 +1537,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, totalTicketPrice } = await selectSeatsNewBackend(
@@ -1776,8 +1800,10 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     console.log("Movie data fetched:", movie.movie_title);
 
     await verifyMovieDetailsPageNewBackend(page, movie);
-    const bookingResult = await dynamicBookingNewBackend(page, request, movieId);
-    await authenticateAndConfirmAgeRatingNewBackend(page);
+    const bookingResult = await dynamicBookingNewBackend(page, request, movieId, { movie });
+    await authenticateAndConfirmAgeRatingNewBackend(page, {
+      expectedLanguageId: bookingResult.languageId,
+    });
 
     const urlMatch = page.url().match(/\/cinema\/(\d+)\/session\/(\d+)/);
     const cinemaId = urlMatch ? urlMatch[1] : bookingResult.cinemaId;
@@ -1789,7 +1815,8 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
     const sidePanelData = await getSidePanelDataNewBackend(
       request,
       cinemaId,
-      sessionId
+      sessionId,
+      { languageId: bookingResult.languageId }
     );
 
     const { selectedSeats, totalTicketPrice } = await selectSeatsNewBackend(
