@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import { sanitizeUrl } from "./globalSettings.js";
+import { prepareRequestBodyAndHeaders } from "./requestUtils.js";
 import { trackAndLogVerificationApi } from "../apiTracker.js";
 
 dotenv.config();
@@ -101,64 +102,6 @@ export function buildNewBackendUrl(endpoint, queryParams = {}) {
   fullUrl.searchParams.set("mx_token", token);
 
   return fullUrl;
-}
-
-/**
- * Helper to normalize and prepare request body and headers.
- * Ensures JSON, FormData, URLSearchParams, and Buffers/Blobs are preserved correctly.
- */
-function prepareRequestBodyAndHeaders(data, headers = {}) {
-  const normalizedHeaders = { ...headers };
-
-  if (data === undefined || data === null) {
-    return { body: undefined, headers: normalizedHeaders };
-  }
-
-  // 1. FormData handling: do NOT set Content-Type header (browser/fetch must add multipart boundary)
-  const isFormData =
-    (typeof FormData !== "undefined" && data instanceof FormData) ||
-    (data && typeof data.append === "function" && typeof data.getHeaders === "function");
-
-  if (isFormData) {
-    // If user passed a custom form-data instance with getHeaders()
-    if (typeof data.getHeaders === "function") {
-      Object.assign(normalizedHeaders, data.getHeaders());
-    } else {
-      // Native FormData: delete any manual Content-Type to avoid breaking boundary
-      delete normalizedHeaders["Content-Type"];
-      delete normalizedHeaders["content-type"];
-    }
-    return { body: data, headers: normalizedHeaders };
-  }
-
-  // 2. URLSearchParams handling
-  if (data instanceof URLSearchParams) {
-    if (!normalizedHeaders["Content-Type"] && !normalizedHeaders["content-type"]) {
-      normalizedHeaders["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8";
-    }
-    return { body: data.toString(), headers: normalizedHeaders };
-  }
-
-  // 3. Buffer, Blob, ArrayBuffer handling
-  const isBinary =
-    (typeof Buffer !== "undefined" && Buffer.isBuffer(data)) ||
-    (typeof Blob !== "undefined" && data instanceof Blob) ||
-    (typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer);
-
-  if (isBinary) {
-    return { body: data, headers: normalizedHeaders };
-  }
-
-  // 4. Plain Object / Array handling -> JSON serialize
-  if (typeof data === "object") {
-    if (!normalizedHeaders["Content-Type"] && !normalizedHeaders["content-type"]) {
-      normalizedHeaders["Content-Type"] = "application/json";
-    }
-    return { body: JSON.stringify(data), headers: normalizedHeaders };
-  }
-
-  // 5. String or other primitive
-  return { body: data, headers: normalizedHeaders };
 }
 
 /**

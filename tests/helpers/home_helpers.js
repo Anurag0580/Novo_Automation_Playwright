@@ -1,17 +1,10 @@
 import { expect } from '@playwright/test';
 import {
   BASE_URL,
-  BACKEND_URL,
-  COUNTRY_ID,
   NEW_BACKEND_COUNTRY_ID,
   buildNewBackendUrl,
 } from "./envConfig.js";
 
-const REAL_DOMAIN_URL = process.env.REAL_DOMAIN_URL;
-
-if (!REAL_DOMAIN_URL) {
-  throw new Error('❌ REAL_DOMAIN_URL missing in .env');
-}
 const DEFAULT_TIMEOUT = 15000;
 
 // ==================== CONFIGURATION ====================
@@ -388,10 +381,6 @@ export async function waitForOffersCarouselReady(page) {
   ).toBeGreaterThan(0);
 
   console.log(`✅ Carousel ready with ${await section.locator('.slick-slide').count()} slides`);
-}
-
-export async function clickNextArrowIfVisible(page) {
-  return clickOfferArrowIfVisible(page, 'next');
 }
 
 async function clickOfferArrowIfVisible(page, direction = 'next') {

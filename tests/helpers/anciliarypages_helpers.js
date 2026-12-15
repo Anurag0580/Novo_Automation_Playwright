@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { BASE_URL, BACKEND_URL, COUNTRY_ID, legacyBackendGet } from "./envConfig.js";
+import { legacyBackendGet } from "./envConfig.js";
 
 /**
  * Wait for page to load completely
