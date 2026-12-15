@@ -1723,6 +1723,14 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       grandTotalQAR: grandTotal,
     });
 
+    if (giftCardResult.skipped) {
+      test.info().annotations.push({
+        type: "note",
+        description: giftCardResult.reason,
+      });
+      console.log(`⚠️ ${giftCardResult.reason}`);
+    }
+
     console.log({
       movie: sidePanelData.movie.movie_name,
       seats: selectedSeats.join(", "),
@@ -1731,8 +1739,14 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       appliedGiftCardAmount: giftCardResult.appliedAmountQAR,
       remainingPayableAmount: giftCardResult.remainingAmountQAR,
       cardMasked: giftCardResult.cardMasked,
+      partialPaymentVerified: !giftCardResult.skipped,
+      message: giftCardResult.reason || "Partial Gift Card + Credit Card verified",
     });
-    console.log("✅ TC_08 COMPLETED");
+    console.log(
+      giftCardResult.skipped
+        ? `✅ TC_08 COMPLETED (${giftCardResult.reason})`
+        : "✅ TC_08 COMPLETED"
+    );
   });
 
   // ============================================================================
