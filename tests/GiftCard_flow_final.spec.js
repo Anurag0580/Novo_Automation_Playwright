@@ -1,11 +1,9 @@
 import { test, expect } from "./fixtures/home-popup.fixture.js";
 import {
   BASE_URL,
-  NEW_BACKEND_URL,
   CURRENCY,
   TEST_CARD_NUMBER,
   NEW_GC_BUY_PATH,
-  NEW_GC_BALANCE_PATH,
   NEW_GC_TOPUP_PATH,
   loginAndCaptureToken,
   completePayment,

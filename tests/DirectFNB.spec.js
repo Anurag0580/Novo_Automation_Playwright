@@ -17,12 +17,9 @@ import {
   applyPartialGiftCardAndProceedToCreditPayment,
   completePayment,
   completePaymentWithGiftCard,
-  applyNovoWalletOnly,
 } from "./helpers/booking-helpers.js";
 import {
   BASE_URL,
-  BACKEND_URL,
-  COUNTRY_ID,
   NEW_BACKEND_COUNTRY_ID,
   COUNTRY_NAME,
   CURRENCY,

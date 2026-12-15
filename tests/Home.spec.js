@@ -1,34 +1,24 @@
 import { test, expect } from "./fixtures/home-popup.fixture.js";
 import {
-  LANGUAGE_CONFIG,
   OFFER_API,
   headerLink,
   headerButton,
   setupSearchTracking,
   verifyScrollable,
-  fetchMoviesFromAPI,
-  testMovieInteraction,
   runMoviesTest,
-  getOffersSection,
-  getOffersSlider,
   waitForOffersCarouselReady,
-  clickNextArrowIfVisible,
-  bringOfferIntoView,
-  clickOfferAndWaitForNavigation,
   testOffersInLanguage,
   openQuickBook,
   fetchQuickBookData,
   formatDateForUI,
-  waitForQuickBookApi,
   clickAndSelectOption,
   getDropdownLocators,
 } from "./helpers/home_helpers.js";
-import { loginAndCaptureTokenBooking } from "./helpers/booking-helpers.js";
+import { authenticateAndConfirmAgeRatingNewBackend } from "./helpers/booking-helpers.js";
 import {
   BASE_URL,
   PROD_FRONTEND_URL,
   REAL_DOMAIN_URL,
-  BACKEND_URL,
   COUNTRY_ID,
   NEW_BACKEND_COUNTRY_ID,
   FEATURES,
@@ -214,7 +204,7 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
     );
 
     // 2️⃣ Pick a live movie title from the pre-fetched list and type it
-    const { title: searchTerm, movie: chosenMovie } = pickMovie('en');
+    const { title: searchTerm } = pickMovie('en');
     console.log(`🎬 Picked movie from API: "${searchTerm}"`);
     await searchBox.fill(searchTerm);
     await page.waitForTimeout(2000);
@@ -287,7 +277,7 @@ test.describe("Homepage – Navigation, Search, Content Sections, and Multi-Lang
     await page.waitForTimeout(1500);
 
     // 1️⃣ Pick a live Arabic movie title from the pre-fetched list
-    const { title: arabicSearchTerm, movie: chosenMovie } = pickMovie("ar");
+    const { title: arabicSearchTerm } = pickMovie("ar");
     console.log(`🎬 Picked Arabic movie from API: "${arabicSearchTerm}"`);
 
     // 2️⃣ Type the full movie title
@@ -1490,9 +1480,11 @@ test.describe("Quick Book - Booking Flow Validation (Positive & Negative Scenari
     console.log("✅ Book button is enabled, clicking...");
     await bookBtn.click();
 
-    await loginAndCaptureTokenBooking(page);
-    await page.waitForLoadState("networkidle");
-    await expect(page.url()).toContain("/seat-selection/");
+    await authenticateAndConfirmAgeRatingNewBackend(page);
+    await expect(page).toHaveURL(/\/seat-selection\/cinema\/\d+\/session\/\d+/);
+    await expect(
+      page.getByRole("img", { name: "Screen Indicator" }),
+    ).toBeVisible();
     console.log("✅ Successfully navigated to seat selection page");
   });
 

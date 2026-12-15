@@ -1,40 +1,9 @@
-import { test, expect, request as playwrightRequest } from "./fixtures/merged-booking.fixture.js";
+import { test, expect } from "./fixtures/merged-booking.fixture.js";
 import {
-  fetchMoviesFromAPI,
-  selectMovieDynamically,
-  getMovieDetails,
-  verifyMovieDetailsPage,
-  verifyMovieDetailsPageLoyalty,
-  dynamicBooking,
-  dynamicBookingLoyalty,
-  dynamicBookingBankOffer,
-  loginAndCaptureTokenBooking,
-  loginAndCaptureTokenLoyalty,
-  setupAuthTokenCapture,
-  login,
-  injectAuthToken,
-  confirmAgeRating,
-  sidePanelVerification,
-  verifySidePanel,
-  getSeatLayout,
-  selectSeats,
-  selectSeatsWithAreaCategory,
-  selectSeatsBankOffer,
-  sortSeats,
   groupSeatsByArea,
   verifySelectedSeatsInPanel,
   verifyPricesInPanel,
   completePayment,
-  fillPaymentDetails,
-  verifyPaymentPageBasics,
-  verifyCreditCardOption,
-  verifyAutoFilledCardNumber,
-  setupTest,
-  addFoodAndBeverages,
-  verifyFandBInPaymentPage,
-  completePaymentWithGiftCard,
-  applyPartialGiftCardAndProceedToCreditPayment,
-  applyNovoWalletOnly,
   selectMovieDynamicallyNewBackend,
   getMovieDetailsNewBackend,
   verifyMovieDetailsPageNewBackend,
@@ -50,27 +19,6 @@ import {
 } from "./helpers/booking-helpers.js";
 
 import {
-  verifyLoyaltyOffersAPI,
-  verifyBankOffers,
-  setupValidationInterceptors,
-  generateCardNumber,
-  validateCard,
-  storeOfferValidationData,
-  logOfferValidationResults,
-  verifyOfferAppliedUI,
-  validateCardFlow,
-  handleBankOffersFlow,
-  setupPaymentInterceptors,
-  captureBookingFeeAndDiscount,
-  captureBookingFeeAndLoyaltyDiscount,
-  getOfferDataFromStorage,
-  calculateFinalPrices,
-  verifySeatsInPaymentPage,
-  verifyTicketPricesInPayment,
-  verifyPaymentDetails,
-  verifyLoyaltyPaymentDetails,
-  verifyOffersPromotionsSection,
-  verifyLoyaltyOffersSectionInPayment,
   verifyFNBPageBasics,
   handleCbqBankOfferFlowNewBackend,
   captureReservationAndBankOfferApplyNewBackend,
@@ -90,13 +38,7 @@ import {
   addFandBItemWithModifiers,
   addFandBItemWithAlternates,
 } from "./helpers/direct-fnb-helpers.js";
-import { skip } from "node:test";
-import {
-  BASE_URL,
-  BACKEND_URL,
-  COUNTRY_ID,
-  CURRENCY,
-} from "./helpers/envConfig.js";
+import { BASE_URL, CURRENCY } from "./helpers/envConfig.js";
 
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const FRONTEND_ORIGIN = new URL(BASE_URL).origin;
@@ -167,7 +109,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       { languageId: bookingResult.languageId }
     );
 
-    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+    const { selectedSeats, totalTicketPrice } =
       await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
         screenIndicatorTimeout: 185000,
       });
@@ -421,7 +363,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       { languageId: bookingResult.languageId }
     );
 
-    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+    const { selectedSeats, totalTicketPrice } =
       await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
         screenIndicatorTimeout: 185000,
       });
@@ -1262,7 +1204,7 @@ test.describe("Movie Ticket Booking – End-to-End Flows (F&B, Offers, Payments 
       { languageId: bookingResult.languageId }
     );
 
-    const { selectedSeats, seatPriceMap, totalTicketPrice } =
+    const { selectedSeats, totalTicketPrice } =
       await selectSeatsNewBackend(page, request, cinemaId, sessionId, {
         screenIndicatorTimeout: 185000,
       });

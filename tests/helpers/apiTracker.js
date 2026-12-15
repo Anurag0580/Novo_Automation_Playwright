@@ -1,5 +1,5 @@
 // tests/helpers/apiTracker.js
-import { getCachedLegacyBackendUrl } from "./api/globalSettings.js";
+import { getCachedLegacyBackendUrl, sanitizeUrl } from "./api/globalSettings.js";
 
 /**
  * Tracks backend API calls per test case.
@@ -70,22 +70,6 @@ export function startTestApiTracking(tcId, testTitle) {
 }
 
 /**
- * Strips sensitive query parameters (especially mx_token) from a URL string for safe logging.
- */
-function sanitizeUrlForLogs(urlStr) {
-  if (!urlStr || typeof urlStr !== "string") return urlStr;
-  try {
-    const parsed = new URL(urlStr);
-    if (parsed.searchParams.has("mx_token")) {
-      parsed.searchParams.set("mx_token", "[REDACTED]");
-    }
-    return parsed.toString();
-  } catch {
-    return urlStr.replace(/mx_token=[^&]+/g, "mx_token=[REDACTED]");
-  }
-}
-
-/**
  * Extracts pathname + search from a URL string safely.
  */
 function getEndpointPath(urlStr) {
@@ -108,7 +92,7 @@ export function trackAndLogVerificationApi(method, urlStr, contextLabel = "Verif
   if (!urlStr) return;
 
   const backend = classifyBackendApi(urlStr);
-  const sanitizedUrl = sanitizeUrlForLogs(urlStr);
+  const sanitizedUrl = sanitizeUrl(urlStr);
   const endpoint = getEndpointPath(sanitizedUrl);
 
   const entry = {
@@ -149,7 +133,7 @@ export function trackBrowserApiCall(method, urlStr) {
   const backend = classifyBackendApi(urlStr);
   if (!backend) return;
 
-  const sanitizedUrl = sanitizeUrlForLogs(urlStr);
+  const sanitizedUrl = sanitizeUrl(urlStr);
   const endpoint = getEndpointPath(sanitizedUrl);
 
   const isDuplicate = currentTestApiState.browserApis.some(

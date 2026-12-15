@@ -1,8 +1,5 @@
 import { test, expect } from "@playwright/test";
 import {
-  BASE_URL,
-  NEW_BACKEND_URL,
-  LEGACY_BACKEND_URL,
   COUNTRY_NAME,
   COUNTRY_CODE,
   CURRENCY,
@@ -12,13 +9,9 @@ import {
   clearGlobalSettingsCache,
   buildNewBackendUrl,
   buildLegacyBackendUrl,
-  newBackendGet,
-  newBackendPost,
   legacyBackendGet,
-  legacyBackendPost,
   isTrustedLegacyBackendUrl,
   validateGlobalSettingsData,
-  sanitizeUrl,
 } from "./helpers/envConfig.js";
 
 test.describe("Global Settings API & Dual-Backend Architecture Validation", () => {

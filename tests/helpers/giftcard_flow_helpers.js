@@ -5,9 +5,6 @@ import { completePayment } from "./booking-helpers.js";
 // ==================== CONSTANTS ====================
 const TEST_CARD_NUMBER = '2000001537711200';
 
-// Legacy API paths (retained for reference; no longer used for gift-card operations)
-// const GIFT_CARDS_API_PATH = '/api/gifts-wallets/gift-cards/all';
-
 // ── New Backend path segments (relative to NEW_BACKEND_URL) ──────────────────
 // These are matched by browser waitForResponse for operations the UI performs
 // against the new backend, and also used for direct backend verification calls.
@@ -143,22 +140,6 @@ async function loginAndCaptureToken(page) {
   return { authToken, userDetails };
 }
 
-/**
- * Get user details from New Backend /api/users/details API response
- */
-async function getUserDetailsFromAPI(page) {
-  const response = await page.waitForResponse(
-    res =>
-      (res.url().includes('/api/users/details') ||
-        res.url().includes(`${NEW_BACKEND_URL}/users/details`) ||
-        res.url().includes('/api/user/user-details')) &&
-      res.status() === 200,
-    { timeout: 30000 }
-  );
-
-  return parseUserDetailsResponse(response);
-}
-
 function formatUserDetails(apiResponse) {
   if (!apiResponse?.success || !apiResponse?.data) {
     throw new Error('User details API response is invalid');
@@ -176,11 +157,6 @@ function formatUserDetails(apiResponse) {
     phoneWithoutCode,
     userId: userData.user_id,
   };
-}
-
-async function parseUserDetailsResponse(response) {
-  const apiResponse = await response.json();
-  return formatUserDetails(apiResponse);
 }
 
 /**
@@ -439,7 +415,6 @@ export {
   NEW_GC_TOPUP_PATH,
   loginAndCaptureToken,
   completePayment,
-  getUserDetailsFromAPI,
   navigateToGiftCardFlow,
   verifyOrderSummary,
   selectGiftCard,

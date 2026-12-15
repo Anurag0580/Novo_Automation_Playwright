@@ -1,12 +1,9 @@
 import { expect } from '@playwright/test';
 import {
   BASE_URL,
-  BACKEND_URL,
-  COUNTRY_ID,
   NEW_BACKEND_COUNTRY_ID,
   CURRENCY,
   newBackendGet,
-  newBackendPost,
 } from "./envConfig.js";
 
 export function createFBTracker() {
@@ -294,7 +291,6 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
   const escapedMainName = mainItemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const priceText = itemPriceDisplay.replace(`${CURRENCY} `, '').trim();
   const priceIntText = parseFloat(priceText).toString();
-  const escapedPriceWithCurrency = itemPriceDisplay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   
   await page.waitForTimeout(500);
   
@@ -326,7 +322,6 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
 
       const modifierGroupName = modifierGroup.description || modifierGroup.description_alt || modifierGroup.modifier_group_name || modifierGroup.modifier_group_name_ar ;
       const minQuantity = modifierGroup.minimum_quantity || 1;
-      const maxQuantity = modifierGroup.maximum_quantity || 1;
       const requiredQuantity = minQuantity;
 
       try {
@@ -345,7 +340,6 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
       }
 
       let selectedCount = 0;
-      const selectedModifiers = [];
       const modalRoot = page
         .getByRole('heading', { name: new RegExp(mainItemName, 'i') })
         .locator("xpath=ancestor::div[.//button[contains(normalize-space(), 'Add Item')]][1]");
@@ -417,7 +411,6 @@ export async function addFandBItemWithModifiers(page, itemInfo, fbTracker) {
         }
 
         if (modifierSelected) {
-          selectedModifiers.push(modifierToSelect);
           selectedCount++;
           await page.waitForTimeout(500);
         } else {
@@ -461,8 +454,6 @@ export async function addFandBItemWithAlternates(page, itemInfo, fbTracker) {
   const escapedMainName = mainItemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const priceText = itemPriceDisplay.replace(`${CURRENCY} `, '').trim();
   const priceIntText = parseFloat(priceText).toString();
-  const escapedPrice = priceText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const escapedPriceWithCurrency = itemPriceDisplay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   
   await page.waitForTimeout(500);
   
@@ -764,128 +755,6 @@ await expect(page.getByText('Total Price', { exact: true }))
     console.warn('Could not verify F&B in side panel:', error.message);
     throw error;
   }
-}
-
-// UPDATED FUNCTION - Set up listeners BEFORE clicking
-export function setupConcessionsListeners(page, cinemaId) {
-  console.log(`🔧 Setting up API listeners for cinema ID: ${cinemaId}`);
-  
-  const concessionsPromise = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error('Concessions API request timeout after 60s'));
-    }, 60000);
-
-    const handler = (response) => {
-      const url = response.url();
-      if (
-        (url.includes(`/cinemas/${cinemaId}/concessions`) ||
-          url.includes(`/api/booking/concessions/cinema/${cinemaId}`)) &&
-        !url.includes("trending")
-      ) {
-        console.log(`✅ Captured concessions API: ${url}`);
-        clearTimeout(timeout);
-        page.off("response", handler);
-        resolve(response);
-      }
-    };
-
-    page.on('response', handler);
-  });
-
-  const trendingPromise = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error('Trending API request timeout after 60s'));
-    }, 60000);
-
-    const handler = (response) => {
-      const url = response.url();
-      if (
-        url.includes(`/cinemas/${cinemaId}/concessions/trending`) ||
-        url.includes(`/api/booking/concessions/cinema/${cinemaId}/trending`)
-      ) {
-        console.log(`✅ Captured trending API: ${url}`);
-        clearTimeout(timeout);
-        page.off("response", handler);
-        resolve(response);
-      }
-    };
-
-    page.on('response', handler);
-  });
-
-  return { concessionsPromise, trendingPromise };
-}
-
-// UPDATED FUNCTION - Better error handling and waiting
-export async function navigateToCinemaAndWaitForFandB(page, cinemaId, concessionsPromise, trendingPromise) {
-  console.log(`🎬 Waiting for cinema page to load: cinema/${cinemaId}`);
-  
-  const cinemaPageUrlPattern = new RegExp(`takeaway/cinema/${cinemaId}`);
-  
-  // Wait for URL change
-  await page.waitForURL(cinemaPageUrlPattern, { timeout: 20000 });
-  console.log('✅ URL changed to cinema page');
-
-  // Wait for page heading to ensure page is loaded
-  // await expect(page.getByRole('heading', { name: 'Food & Drinks To-Go' })).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText('Food & Drinks To-Go')).toBeVisible();
-  console.log('✅ Page heading visible');
-
-  // Wait for DOM to be ready
-  await page.waitForLoadState('domcontentloaded');
-  
-  console.log('⏳ Waiting for API responses...');
-
-  let concessionsResponse, trendingResponse;
-  
-  try {
-    // Use Promise.race with a timeout fallback
-    const responseTimeout = new Promise((_, reject) => 
-      setTimeout(() => reject(new Error('API response timeout')), 70000)
-    );
-
-    [concessionsResponse, trendingResponse] = await Promise.race([
-      Promise.all([concessionsPromise, trendingPromise]),
-      responseTimeout
-    ]);
-
-    console.log('✅ Both API responses captured');
-  } catch (error) {
-    console.error('❌ Error waiting for API responses:', error.message);
-    
-    // Take a screenshot for debugging
-    await page.screenshot({ path: 'api-timeout-debug.png', fullPage: true });
-    
-    throw new Error(`Failed to capture concessions API responses: ${error.message}`);
-  }
-
-  if (!concessionsResponse) {
-    throw new Error('Concessions API response was not captured');
-  }
-
-  const status = concessionsResponse.status();
-  console.log(`📊 Concessions API status: ${status}`);
-
-  if (status !== 200) {
-    const errorText = await concessionsResponse.text().catch(() => 'Unable to read error response');
-    throw new Error(`Concessions API returned status ${status}. Response: ${errorText}`);
-  }
-
-  let concessionsData;
-  try {
-    concessionsData = await concessionsResponse.json();
-    console.log(`✅ Concessions data parsed: ${concessionsData.data?.length || 0} categories`);
-  } catch (error) {
-    const responseText = await concessionsResponse.text().catch(() => 'Unable to read response');
-    throw new Error(`Failed to parse concessions API response: ${error.message}. Response: ${responseText.substring(0, 200)}`);
-  }
-
-  // Wait for the "Snack Time!" heading as final confirmation
-  // await expect(page.getByRole('heading', { name: 'Snack Time!' })).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText('Snack Time!')).toBeVisible();
-  console.log('✅ F&B content loaded on page');
-
-  return concessionsData;
 }
 
 // NEW HELPER FUNCTION - Combined click and navigate
