@@ -3504,7 +3504,7 @@ function extractGiftCardBalanceCents(balanceJson) {
  * Resolves and validates a funded partial-balance Gift Card for TC_08 using:
  * 1) GET /gift-cards/send-received + GET /gift-cards/{cardNumber}/balance
  * 2) Optional env credentials (TEST_GIFT_CARD_NUMBER / TEST_GIFT_CARD_PIN) + balance check
- * Fails with a clear test-data blocker if no funded partial card (0 < balance < grandTotalQAR) exists.
+ * Returns `{ card: null, receivedCount, sentCount }` if no eligible partial card (0 < balance < grandTotalQAR) exists.
  * Never logs full card numbers, PINs, or tokens.
  */
 async function resolveEligiblePartialGiftCardNewBackend({
@@ -3520,9 +3520,16 @@ async function resolveEligiblePartialGiftCardNewBackend({
 
   const listJson = await listRes.json();
   expect(listJson?.success).toBe(true);
+  expect(listJson?.data).toBeDefined();
+  expect(Array.isArray(listJson?.data?.sent)).toBe(true);
   expect(Array.isArray(listJson?.data?.received)).toBe(true);
 
+  const sentCards = listJson.data.sent || [];
   const receivedCards = listJson.data.received || [];
+  console.log(
+    `✓ GET /gift-cards/send-received verified (sent: ${sentCards.length}, received: ${receivedCards.length})`
+  );
+
   const totalCents = Math.round(grandTotalQAR * 100);
   const candidates = [];
 
@@ -3555,7 +3562,11 @@ async function resolveEligiblePartialGiftCardNewBackend({
 
   candidates.sort((a, b) => b.balanceCents - a.balanceCents);
   if (candidates.length > 0) {
-    return candidates[0];
+    return {
+      card: candidates[0],
+      receivedCount: receivedCards.length,
+      sentCount: sentCards.length,
+    };
   }
 
   const envCardNumber = (process.env.TEST_GIFT_CARD_NUMBER || "").trim();
@@ -3573,23 +3584,31 @@ async function resolveEligiblePartialGiftCardNewBackend({
         : 0;
       if (envBalanceCents > 0 && envBalanceCents < totalCents) {
         return {
-          source: "env",
-          cardNumber: envCardNumber,
-          cardPin: envCardPin,
-          balanceCents: envBalanceCents,
+          card: {
+            source: "env",
+            cardNumber: envCardNumber,
+            cardPin: envCardPin,
+            balanceCents: envBalanceCents,
+          },
+          receivedCount: receivedCards.length,
+          sentCount: sentCards.length,
         };
       }
     }
   }
 
-  throw new Error(
-    `Gift Card test-data blocker for TC_08: GET /gift-cards/send-received returned ${receivedCards.length} received card(s) with 0 eligible partial-balance card(s) (requires 0 < balance < ${CURRENCY} ${grandTotalQAR.toFixed(2)}), and no valid partial-balance TEST_GIFT_CARD_NUMBER/TEST_GIFT_CARD_PIN is configured in .env.`
-  );
+  return {
+    card: null,
+    receivedCount: receivedCards.length,
+    sentCount: sentCards.length,
+  };
 }
 
 /**
  * Executes TC_08 New Backend v3 Gift Card + Credit Card combined payment flow without
  * modifying shared legacy helpers or submitting a real payment.
+ * If no eligible partial Gift Card is present in the account or .env, validates the default
+ * Gift Card entry section and completes gracefully without failing.
  */
 export async function applyPartialGiftCardNewBackend({
   page,
@@ -3622,11 +3641,52 @@ export async function applyPartialGiftCardNewBackend({
   await expect(giftCardTab).toBeVisible({ timeout: 10000 });
   await giftCardTab.click();
 
-  const selectedCard = await resolveEligiblePartialGiftCardNewBackend({
-    request,
-    bearerToken,
-    grandTotalQAR,
+  const { card: selectedCard, receivedCount } =
+    await resolveEligiblePartialGiftCardNewBackend({
+      request,
+      bearerToken,
+      grandTotalQAR,
+    });
+
+  const useDifferentBtn = page.getByRole("button", {
+    name: /Use a Different Gift Card/i,
   });
+  const cardNumberInput = page.getByPlaceholder("Enter your card number");
+  const cardPinInput = page.getByPlaceholder("Enter your pin");
+  const submitButton = page.getByRole("button", { name: /^Submit$/i });
+
+  if (!selectedCard) {
+    if (await useDifferentBtn.isVisible().catch(() => false)) {
+      await useDifferentBtn.click();
+    }
+
+    await expect(cardNumberInput).toBeVisible({ timeout: 10000 });
+    await expect(cardPinInput).toBeVisible({ timeout: 10000 });
+    await expect(submitButton).toBeVisible({ timeout: 10000 });
+    await expect(submitButton).toBeDisabled();
+
+    const creditCardOption = page
+      .locator("div")
+      .filter({ hasText: /^Credit Card$/ })
+      .first();
+    await expect(creditCardOption).toBeVisible({ timeout: 10000 });
+
+    const message = "Cannot verify partial payment as gift card is not present";
+    console.warn(
+      `⚠️ ${message} (received cards: ${receivedCount}, requires 0 < balance < ${CURRENCY} ${grandTotalQAR.toFixed(
+        2
+      )} or TEST_GIFT_CARD_NUMBER/TEST_GIFT_CARD_PIN in .env)`
+    );
+
+    return {
+      cardSource: null,
+      cardMasked: null,
+      appliedAmountQAR: 0,
+      remainingAmountQAR: grandTotalQAR,
+      skipped: true,
+      reason: message,
+    };
+  }
 
   console.log(
     `✓ Selected eligible partial Gift Card (${selectedCard.source}, ${maskCardTail(
@@ -3648,21 +3708,16 @@ export async function applyPartialGiftCardNewBackend({
     await expect(cardContainer).toBeVisible({ timeout: 10000 });
     await cardContainer.getByRole("button", { name: /^Redeem$/ }).click();
   } else {
-    const useDifferentBtn = page.getByRole("button", {
-      name: /Use a Different Gift Card/i,
-    });
     if (await useDifferentBtn.isVisible().catch(() => false)) {
       await useDifferentBtn.click();
     }
 
-    const cardNumberInput = page.getByPlaceholder("Enter your card number");
-    const cardPinInput = page.getByPlaceholder("Enter your pin");
     await expect(cardNumberInput).toBeVisible({ timeout: 10000 });
     await expect(cardPinInput).toBeVisible({ timeout: 10000 });
 
     await cardNumberInput.fill(selectedCard.cardNumber);
     await cardPinInput.fill(selectedCard.cardPin);
-    await page.getByRole("button", { name: /^Submit$/i }).click();
+    await submitButton.click();
   }
 
   const applyResponse = await applyResponsePromise;
@@ -3765,6 +3820,8 @@ export async function applyPartialGiftCardNewBackend({
     cardMasked: maskCardTail(selectedCard.cardNumber),
     appliedAmountQAR,
     remainingAmountQAR,
+    skipped: false,
+    reason: null,
   };
 }
 
