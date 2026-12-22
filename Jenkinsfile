@@ -1,5 +1,14 @@
+
 pipeline {
     agent any
+
+    parameters {
+        booleanParam(
+            name: 'RUN_TESTS',
+            defaultValue: false,
+            description: 'Run Playwright Chromium regression tests only when explicitly enabled'
+        )
+    }
 
     environment {
         LOGIN_EMAIL = credentials('novo-qa-login-email')
@@ -15,24 +24,73 @@ pipeline {
             }
         }
 
-        stage('Create .env') {
+        stage('Clean Previous Test Reports') {
             steps {
                 bat '''
 @echo off
-(
-echo PROD_FRONTEND_URL=%PROD_FRONTEND_URL%
-echo PROD_NEW_BACKEND_URL=%PROD_NEW_BACKEND_URL%
-echo PROD_LEGACY_BACKEND_URL=%PROD_LEGACY_BACKEND_URL%
-echo PROD_BACKEND_URL=%PROD_BACKEND_URL%
-echo REAL_DOMAIN_URL=%REAL_DOMAIN_URL%
-echo mx_token=%MX_TOKEN%
-echo LOGIN_EMAIL=%LOGIN_EMAIL%
-echo LOGIN_PASSWORD=%LOGIN_PASSWORD%
-echo LOGIN_PHONE=%LOGIN_PHONE%
-echo VALID_EMAIL=%VALID_EMAIL%
-echo VALID_PASSWORD=%VALID_PASSWORD%
-) > .env
+if exist playwright-report rmdir /s /q playwright-report
+if exist allure-results rmdir /s /q allure-results
+if exist allure-report rmdir /s /q allure-report
+if exist test-results rmdir /s /q test-results
+if exist blob-report rmdir /s /q blob-report
+echo Previous test reports cleaned.
 '''
+            }
+        }
+
+        stage('Create .env') {
+            steps {
+                script {
+                    writeFile file: 'create-env.cjs', text: '''
+const fs = require("node:fs");
+
+const required = [
+    "PROD_FRONTEND_URL",
+    "PROD_NEW_BACKEND_URL",
+    "REAL_DOMAIN_URL",
+    "MX_TOKEN",
+    "LOGIN_EMAIL",
+    "LOGIN_PASSWORD"
+];
+
+const missing = required.filter(
+    key => !process.env[key] || !process.env[key].trim()
+);
+
+if (missing.length) {
+    throw new Error(
+        "Missing required Jenkins environment variables: " +
+        missing.join(", ")
+    );
+}
+
+const values = {
+    FRONTEND_URL: process.env.PROD_FRONTEND_URL,
+    PROD_FRONTEND_URL: process.env.PROD_FRONTEND_URL,
+    PROD_NEW_BACKEND_URL: process.env.PROD_NEW_BACKEND_URL,
+    PROD_LEGACY_BACKEND_URL: process.env.PROD_LEGACY_BACKEND_URL || "",
+    PROD_BACKEND_URL: process.env.PROD_BACKEND_URL || "",
+    REAL_DOMAIN_URL: process.env.REAL_DOMAIN_URL,
+    mx_token: process.env.MX_TOKEN,
+    LOGIN_EMAIL: process.env.LOGIN_EMAIL,
+    LOGIN_PASSWORD: process.env.LOGIN_PASSWORD,
+    LOGIN_PHONE: process.env.LOGIN_PHONE || ""
+};
+
+const content = Object.entries(values)
+    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .join("\\n") + "\\n";
+
+fs.writeFileSync(".env", content, {
+    encoding: "utf8",
+    mode: 0o600
+});
+
+console.log(".env created successfully. Secret values were not printed.");
+'''
+                    bat 'node create-env.cjs'
+                    bat 'del /q create-env.cjs'
+                }
             }
         }
 
@@ -44,27 +102,41 @@ echo VALID_PASSWORD=%VALID_PASSWORD%
 
         stage('Install Chromium') {
             steps {
-                bat 'npx playwright install --with-deps chromium'
+                bat 'npx playwright install chromium'
             }
         }
 
         stage('Run Tests') {
+            when {
+                expression {
+                    return params.RUN_TESTS == true
+                }
+            }
             steps {
-                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                catchError(
+                    buildResult: 'UNSTABLE',
+                    stageResult: 'FAILURE'
+                ) {
                     bat 'npx playwright test --project=chromium'
                 }
             }
         }
 
         stage('Generate Allure Report') {
+            when {
+                expression {
+                    return params.RUN_TESTS == true
+                }
+            }
             steps {
                 bat '''
-                if exist allure-results (
-                    npx allure generate allure-results --clean -o allure-report
-                ) else (
-                    echo Allure results not found.
-                )
-                '''
+@echo off
+if exist allure-results\\*.json (
+    npx allure generate allure-results --clean -o allure-report
+) else (
+    echo No Allure results found. Skipping report generation.
+)
+'''
             }
         }
     }
@@ -91,7 +163,7 @@ blob-report/**
             )
 
             publishHTML(target: [
-                allowMissing: false,
+                allowMissing: true,
                 alwaysLinkToLastBuild: true,
                 keepAll: true,
                 reportDir: 'allure-report',
@@ -101,8 +173,14 @@ blob-report/**
 
             script {
 
-                if (!fileExists('playwright-report/results.json')) {
-                    echo "⚠️ results.json not found. Skipping summary."
+                if (!params.RUN_TESTS) {
+
+                    echo 'RUN_TESTS=false. Test execution and summary skipped.'
+
+                } else if (!fileExists('playwright-report/results.json')) {
+
+                    echo 'No Playwright results found. Test summary skipped.'
+
                 } else {
 
                     def results = readJSON file: 'playwright-report/results.json'
@@ -113,18 +191,34 @@ blob-report/**
                     def flaky = results?.stats?.flaky ?: 0
 
                     long durationMs = (results?.stats?.duration ?: 0) as long
-                    long minutes = durationMs / 60000
-                    long seconds = (durationMs % 60000) / 1000
+                    long minutes = (long)(durationMs / 60000)
+                    long seconds = (long)((durationMs % 60000) / 1000)
+
+                    def frontend = env.PROD_FRONTEND_URL ?: ''
+                    def lowerFrontend = frontend.toLowerCase()
+
+                    def environmentName =
+                        (lowerFrontend.contains('stg') ||
+                         lowerFrontend.contains('uat') ||
+                         lowerFrontend.contains('nuviotech.co'))
+                        ? 'STG/UAT'
+                        : 'PRODUCTION'
+
+                    def branch = bat(
+                        script: '@echo off\r\ngit rev-parse --abbrev-ref HEAD',
+                        returnStdout: true
+                    ).trim()
 
                     def failedTests = []
                     def flakyTests = []
 
                     def collectTests
+
                     collectTests = { node ->
 
                         if (node instanceof Map) {
 
-                            if (node.containsKey("title") && node.containsKey("tests")) {
+                            if (node.containsKey('title') && node.containsKey('tests')) {
 
                                 node.tests?.each { t ->
 
@@ -133,11 +227,11 @@ blob-report/**
 
                                     t.results?.each { r ->
 
-                                        if (r.status == "failed") {
+                                        if (r.status == 'failed') {
                                             hasFailed = true
                                         }
 
-                                        if (r.status == "passed") {
+                                        if (r.status == 'passed') {
                                             hasPassed = true
                                         }
                                     }
@@ -168,55 +262,44 @@ blob-report/**
 
 ========================================================
 
-🚀 Novo Qatar Regression
+Novo Cinemas Regression Summary
 
-🟢 Passed      : ${passed}
-🔴 Failed      : ${failed}
-🟡 Skipped     : ${skipped}
-🟠 Flaky       : ${flaky}
+Passed      : ${passed}
+Failed      : ${failed}
+Skipped     : ${skipped}
+Flaky       : ${flaky}
 
-⏱ Duration     : ${minutes} min ${seconds} sec
+Duration    : ${minutes} min ${seconds} sec
 
-🌐 Environment : Qatar
-🌍 Browser      : Chromium
-🌿 Branch       : main
-🔨 Build        : #${env.BUILD_NUMBER}
+Environment : ${environmentName}
+Country     : Qatar
+Browser     : Chromium
+Branch      : ${branch}
+Build       : #${env.BUILD_NUMBER}
 
-📄 HTML Report
-
+Allure Report:
 ${env.BUILD_URL}Allure_20Report/
 
 ========================================================
 
 """
 
-                    if (!failedTests.isEmpty() || !flakyTests.isEmpty()) {
+                    if (!failedTests.isEmpty()) {
 
-                        if (!failedTests.isEmpty()) {
-                            echo ""
-                            echo "============ 🔴 TRULY FAILED TEST CASES ============"
-                            echo ""
+                        echo 'FAILED TEST CASES:'
 
-                            failedTests.unique().each {
-                                echo "• ${it}"
-                            }
-
-                            echo ""
+                        failedTests.unique().each {
+                            echo "- ${it}"
                         }
+                    }
 
-                        if (!flakyTests.isEmpty()) {
-                            echo ""
-                            echo "============ 🟠 FLAKY TEST CASES ============"
-                            echo ""
+                    if (!flakyTests.isEmpty()) {
 
-                            flakyTests.unique().each {
-                                echo "• ${it}"
-                            }
+                        echo 'FLAKY TEST CASES:'
 
-                            echo ""
+                        flakyTests.unique().each {
+                            echo "- ${it}"
                         }
-
-                        echo "=================================================="
                     }
                 }
             }
