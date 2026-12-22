@@ -2,20 +2,6 @@
 pipeline {
     agent any
 
-    parameters {
-        booleanParam(
-            name: 'RUN_TESTS',
-            defaultValue: false,
-            description: 'Run Playwright Chromium regression tests only when explicitly enabled'
-        )
-    }
-
-    environment {
-        LOGIN_EMAIL = credentials('novo-qa-login-email')
-        LOGIN_PASSWORD = credentials('novo-qa-login-password')
-        MX_TOKEN = credentials('novo-qa-mx-token')
-    }
-
     stages {
 
         stage('Checkout') {
@@ -41,7 +27,50 @@ echo Previous test reports cleaned.
         stage('Create .env') {
             steps {
                 script {
-                    writeFile file: 'create-env.cjs', text: '''
+
+                    def jobName = env.JOB_BASE_NAME
+
+                    def isStg = jobName == 'Novo Qatar STG'
+
+                    def isProduction = jobName in [
+                        'Novo Qatar Prod New',
+                        'Novo Qatar Prod'
+                    ]
+
+                    if (!isStg && !isProduction) {
+                        error("Unsupported Jenkins job: ${jobName}")
+                    }
+
+                    def emailCredential = isStg
+                        ? 'novo-stg-login-email'
+                        : 'novo-qa-login-email'
+
+                    def passwordCredential = isStg
+                        ? 'novo-stg-login-password'
+                        : 'novo-qa-login-password'
+
+                    def mxCredential = isStg
+                        ? 'novo-stg-mx-token'
+                        : 'novo-qa-mx-token'
+
+                    echo "Preparing environment for ${isStg ? 'STG' : 'PRODUCTION'}."
+
+                    withCredentials([
+                        string(
+                            credentialsId: emailCredential,
+                            variable: 'LOGIN_EMAIL'
+                        ),
+                        string(
+                            credentialsId: passwordCredential,
+                            variable: 'LOGIN_PASSWORD'
+                        ),
+                        string(
+                            credentialsId: mxCredential,
+                            variable: 'MX_TOKEN'
+                        )
+                    ]) {
+
+                        writeFile file: 'create-env.cjs', text: '''
 const fs = require("node:fs");
 
 const required = [
@@ -88,8 +117,16 @@ fs.writeFileSync(".env", content, {
 
 console.log(".env created successfully. Secret values were not printed.");
 '''
-                    bat 'node create-env.cjs'
-                    bat 'del /q create-env.cjs'
+
+                        try {
+                            bat 'node create-env.cjs'
+                        } finally {
+                            bat '''
+@echo off
+if exist create-env.cjs del /q create-env.cjs
+'''
+                        }
+                    }
                 }
             }
         }
@@ -173,9 +210,9 @@ blob-report/**
 
             script {
 
-                if (!params.RUN_TESTS) {
+                if (params.RUN_TESTS != true) {
 
-                    echo 'RUN_TESTS=false. Test execution and summary skipped.'
+                    echo 'RUN_TESTS is not enabled. Test execution and summary skipped.'
 
                 } else if (!fileExists('playwright-report/results.json')) {
 
