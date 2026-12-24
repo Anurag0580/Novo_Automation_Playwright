@@ -181,34 +181,42 @@ if exist allure-results\\*.json (
     post {
         always {
 
-            archiveArtifacts(
-                artifacts: '''
+            script {
+
+                if (params.RUN_TESTS == true) {
+
+                    archiveArtifacts(
+                        artifacts: '''
 playwright-report/**,
 allure-report/**,
 allure-results/**,
 test-results/**,
 blob-report/**
 ''',
-                allowEmptyArchive: true,
-                fingerprint: true
-            )
+                        allowEmptyArchive: true,
+                        fingerprint: true
+                    )
 
-            junit(
-                testResults: 'playwright-report/results.xml',
-                allowEmptyResults: true,
-                keepLongStdio: true
-            )
+                    junit(
+                        testResults: 'playwright-report/results.xml',
+                        allowEmptyResults: true,
+                        keepLongStdio: true
+                    )
 
-            publishHTML(target: [
-                allowMissing: true,
-                alwaysLinkToLastBuild: true,
-                keepAll: true,
-                reportDir: 'allure-report',
-                reportFiles: 'index.html',
-                reportName: 'Allure Report'
-            ])
+                    publishHTML(target: [
+                        allowMissing: true,
+                        alwaysLinkToLastBuild: true,
+                        keepAll: true,
+                        reportDir: 'allure-report',
+                        reportFiles: 'index.html',
+                        reportName: 'Allure Report'
+                    ])
 
-            script {
+                } else {
+
+                    echo 'RUN_TESTS is false. Report publishing skipped.'
+
+                }
 
                 if (params.RUN_TESTS != true) {
 
