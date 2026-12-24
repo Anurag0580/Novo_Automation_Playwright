@@ -3,16 +3,16 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-  "setup": "node setup-profile.js",
-  "test": "npx playwright test",
-  "test:headed": "npx playwright test --headed"
-},
+    "setup": "node setup-profile.js",
+    "test": "npx playwright test",
+    "test:headed": "npx playwright test --headed"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "devDependencies": {
-    "@playwright/test": "^1.54.2",
+    "@playwright/test": "^1.55.1",
     "@types/node": "^24.3.0",
     "allure-commandline": "^2.43.0",
     "allure-playwright": "^3.10.0"
