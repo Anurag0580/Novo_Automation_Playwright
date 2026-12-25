@@ -21,6 +21,8 @@ logStartupEnvironmentBanner();
 
 export default defineConfig({
   testDir: './tests',
+  // STG-only API tests run separately (npm run test:api:stg), not by default or in Jenkins.
+  testIgnore: '**/novo-now-showing.api.spec.ts',
 
   timeout: 180000,
 fullyParallel: false,

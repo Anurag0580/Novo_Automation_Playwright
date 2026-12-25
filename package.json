@@ -5,7 +5,8 @@
   "scripts": {
     "setup": "node setup-profile.js",
     "test": "npx playwright test",
-    "test:headed": "npx playwright test --headed"
+    "test:headed": "npx playwright test --headed",
+    "test:api:stg": "playwright test -c playwright.api.config.js"
   },
   "keywords": [],
   "author": "",
