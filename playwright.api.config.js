@@ -7,7 +7,7 @@ dotenv.config();
 
 export default defineConfig({
   testDir: './tests/api',
-  testMatch: 'novo-now-showing.api.spec.ts',
+  testMatch: 'novo-*.api.spec.ts',
   workers: 1,
   retries: 0,
   reporter: 'list',
